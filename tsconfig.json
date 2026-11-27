@@ -1,0 +1,9 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./packages/contract" },
+    { "path": "./packages/ffmpeg" },
+    { "path": "./apps/ffbeacon" },
+    { "path": "./apps/web" }
+  ]
+}

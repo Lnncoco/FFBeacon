@@ -1,0 +1,27 @@
+# dependencies
+node_modules/
+
+# build output
+dist/
+apps/web/dist/
+apps/ffbeacon/web/
+*.exe
+
+# local runtime data (portable mode writes ./data next to the binary)
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+server.json
+server.lock
+
+# logs
+*.log
+logs/
+
+# tooling
+.bun/
+.temp/
+*.tsbuildinfo
+.DS_Store
+Thumbs.db

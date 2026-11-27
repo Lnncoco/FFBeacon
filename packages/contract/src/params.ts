@@ -1,0 +1,452 @@
+import { z } from 'zod';
+import { PARAMS_CONTRACT } from './constants';
+
+/**
+ * `--params` contract (interface.md §5.1).
+ *
+ * Two shapes live here:
+ * - `paramsInputSchema` — what a caller may send: every field optional, unknown
+ *   keys rejected.
+ * - `expandedParamsSchema` — what the server stores in `params_json` and hashes:
+ *   every field present, defaults applied.
+ *
+ * Expansion also owns the cross-field rules; the compiler may only iterate over
+ * values that survived this step.
+ */
+
+export const videoCodecSchema = z.enum(['h264', 'hevc', 'av1', 'vp9']);
+export type VideoCodec = z.infer<typeof videoCodecSchema>;
+
+export const videoHwaccelSchema = z.enum(['none', 'nvenc', 'qsv', 'amf', 'videotoolbox']);
+export type VideoHwaccel = z.infer<typeof videoHwaccelSchema>;
+
+export const videoSpeedSchema = z.enum(['fastest', 'fast', 'medium', 'slow', 'slowest']);
+export type VideoSpeed = z.infer<typeof videoSpeedSchema>;
+
+export const videoResolutionSchema = z.enum(['source', '720p', '1080p', '1440p', '2160p']);
+export type VideoResolution = z.infer<typeof videoResolutionSchema>;
+
+export const videoPixelFormatSchema = z.enum(['yuv420p', 'yuv420p10le']);
+export type VideoPixelFormat = z.infer<typeof videoPixelFormatSchema>;
+
+export const audioModeSchema = z.enum(['encode', 'copy', 'none']);
+export type AudioMode = z.infer<typeof audioModeSchema>;
+
+export const audioCodecSchema = z.enum(['aac', 'opus']);
+export type AudioCodec = z.infer<typeof audioCodecSchema>;
+
+export const paramsContainerSchema = z.enum(['mp4', 'mkv', 'webm']);
+export type ParamsContainer = z.infer<typeof paramsContainerSchema>;
+
+export const subtitlesModeSchema = z.enum(['none', 'copy']);
+export type SubtitlesMode = z.infer<typeof subtitlesModeSchema>;
+
+/** Per-encoder quality defaults and ceilings (docs/knowledge/encoder-matrix.md). */
+export const QUALITY_DEFAULT: Record<VideoCodec, number> = {
+  h264: 23,
+  hevc: 28,
+  av1: 35,
+  vp9: 32,
+};
+export const QUALITY_MAX: Record<VideoCodec, number> = {
+  h264: 51,
+  hevc: 51,
+  av1: 63,
+  vp9: 63,
+};
+
+/**
+ * Encoder profile names each `-profile:v` target actually accepts. The UI
+ * offers these per codec, and expansion rejects anything else because an
+ * unknown name only fails later inside ffmpeg (e.g. x265 rejects `high`).
+ */
+export const VIDEO_PROFILE_BY_CODEC: Record<VideoCodec, readonly string[]> = {
+  h264: ['baseline', 'main', 'high', 'high10', 'high422', 'high444'],
+  hevc: [
+    'main',
+    'main10',
+    'mainstillpicture',
+    'msp',
+    'main-intra',
+    'main10-intra',
+    'main444-8',
+    'main444-intra',
+    'main444-stillpicture',
+    'main422-10',
+    'main422-10-intra',
+    'main444-10',
+    'main444-10-intra',
+    'main12',
+    'main12-intra',
+    'main422-12',
+    'main422-12-intra',
+    'main444-12',
+    'main444-12-intra',
+    'main444-16-intra',
+    'main444-16-stillpicture',
+  ],
+  av1: ['main', 'high', 'professional'],
+  vp9: ['0', '1', '2', '3'],
+};
+
+/** Short-side pixel target; `source` keeps the source geometry. */
+export const RESOLUTION_SHORT_SIDE: Record<Exclude<VideoResolution, 'source'>, number> = {
+  '720p': 720,
+  '1080p': 1080,
+  '1440p': 1440,
+  '2160p': 2160,
+};
+
+/** Video codecs each container can mux (encoder-matrix.md §4). */
+export const CONTAINER_VIDEO_CODECS: Record<ParamsContainer, readonly VideoCodec[]> = {
+  mp4: ['h264', 'hevc', 'av1'],
+  mkv: ['h264', 'hevc', 'av1', 'vp9'],
+  webm: ['vp9', 'av1'],
+};
+
+/** Audio codecs each container accepts when re-encoding. */
+export const CONTAINER_AUDIO_CODECS: Record<ParamsContainer, readonly AudioCodec[]> = {
+  mp4: ['aac'],
+  mkv: ['aac', 'opus'],
+  webm: ['opus'],
+};
+
+/** Source audio codecs that may be stream-copied into each container. */
+export const CONTAINER_AUDIO_COPY_CODECS: Record<ParamsContainer, readonly string[]> = {
+  mp4: ['aac', 'mp3', 'ac3', 'eac3', 'alac'],
+  mkv: ['aac', 'opus', 'vorbis', 'mp3', 'ac3', 'eac3', 'flac', 'alac', 'dts', 'truehd'],
+  webm: ['opus', 'vorbis'],
+};
+
+/** Container file extension used for temporary trial artifacts. */
+export const CONTAINER_EXTENSION: Record<ParamsContainer, string> = {
+  mp4: 'mp4',
+  mkv: 'mkv',
+  webm: 'webm',
+};
+
+/** The only advanced keys the contract exposes (encoder-matrix.md §6). */
+export const videoAdvancedSchema = z.strictObject({
+  profile: z.string().min(1).max(32).optional(),
+  level: z.string().min(1).max(32).optional(),
+  tune: z.string().min(1).max(32).optional(),
+  gop: z.number().int().positive().max(100_000).optional(),
+  bframes: z.number().int().nonnegative().max(16).optional(),
+  refs: z.number().int().positive().max(16).optional(),
+});
+export type VideoAdvanced = z.infer<typeof videoAdvancedSchema>;
+
+export const videoParamsInputSchema = z.strictObject({
+  codec: videoCodecSchema.optional(),
+  hwaccel: videoHwaccelSchema.optional(),
+  quality: z.number().int().min(0).max(63).nullable().optional(),
+  bitrate: z.number().int().min(1000).max(1_000_000_000).nullable().optional(),
+  speed: videoSpeedSchema.optional(),
+  resolution: videoResolutionSchema.optional(),
+  fps: z.number().min(0.1).max(240).nullable().optional(),
+  pixel_format: videoPixelFormatSchema.optional(),
+  advanced: videoAdvancedSchema.optional(),
+});
+export type VideoParamsInput = z.infer<typeof videoParamsInputSchema>;
+
+export const audioParamsInputSchema = z.strictObject({
+  mode: audioModeSchema.optional(),
+  codec: audioCodecSchema.nullable().optional(),
+  bitrate: z.number().int().min(1000).max(1_000_000).nullable().optional(),
+});
+export type AudioParamsInput = z.infer<typeof audioParamsInputSchema>;
+
+export const trimParamsInputSchema = z.strictObject({
+  start_ms: z.number().int().nonnegative().max(86_400_000).optional(),
+  end_ms: z.number().int().nonnegative().max(86_400_000).nullable().optional(),
+});
+export type TrimParamsInput = z.infer<typeof trimParamsInputSchema>;
+
+/** What a caller sends. Unknown keys are rejected at every level. */
+export const paramsInputSchema = z.strictObject({
+  video: videoParamsInputSchema.optional(),
+  audio: audioParamsInputSchema.optional(),
+  container: paramsContainerSchema.optional(),
+  faststart: z.boolean().optional(),
+  subtitles: subtitlesModeSchema.optional(),
+  trim: trimParamsInputSchema.optional(),
+});
+export type ParamsInput = z.infer<typeof paramsInputSchema>;
+
+export const expandedVideoParamsSchema = z.strictObject({
+  codec: videoCodecSchema,
+  hwaccel: videoHwaccelSchema,
+  quality: z.number().int().nullable(),
+  bitrate: z.number().int().nullable(),
+  speed: videoSpeedSchema,
+  resolution: videoResolutionSchema,
+  fps: z.number().nullable(),
+  pixel_format: videoPixelFormatSchema,
+  advanced: videoAdvancedSchema,
+});
+export type ExpandedVideoParams = z.infer<typeof expandedVideoParamsSchema>;
+
+export const expandedAudioParamsSchema = z.strictObject({
+  mode: audioModeSchema,
+  codec: audioCodecSchema.nullable(),
+  bitrate: z.number().int().nullable(),
+});
+export type ExpandedAudioParams = z.infer<typeof expandedAudioParamsSchema>;
+
+export const expandedParamsSchema = z.strictObject({
+  video: expandedVideoParamsSchema,
+  audio: expandedAudioParamsSchema,
+  container: paramsContainerSchema,
+  faststart: z.boolean(),
+  subtitles: subtitlesModeSchema,
+  trim: z.strictObject({
+    start_ms: z.number().int().nonnegative(),
+    end_ms: z.number().int().nullable(),
+  }),
+});
+export type ExpandedParams = z.infer<typeof expandedParamsSchema>;
+
+export interface ParamsFieldIssue {
+  field: string;
+  reason: string;
+}
+
+export interface ParamsContext {
+  /** Source duration; enables the `end_ms <= duration` rule. */
+  duration_ms?: number | null;
+}
+
+export type ExpandParamsResult =
+  | { ok: true; params: ExpandedParams }
+  | { ok: false; fields: ParamsFieldIssue[]; hint?: string };
+
+/**
+ * Shape-only issues for an input object, without applying cross-field rules.
+ * The UI uses this to annotate a pasted suggestion before running `expandParams`.
+ */
+export function paramsInputIssues(value: unknown): ParamsFieldIssue[] {
+  const parsed = paramsInputSchema.safeParse(value ?? {});
+  return parsed.success ? [] : zodParamsFields(parsed.error);
+}
+
+export const DEFAULT_PARAMS: ExpandedParams = {
+  video: {
+    codec: 'h264',
+    hwaccel: 'none',
+    quality: QUALITY_DEFAULT.h264,
+    bitrate: null,
+    speed: 'medium',
+    resolution: 'source',
+    fps: null,
+    pixel_format: 'yuv420p',
+    advanced: {},
+  },
+  audio: { mode: 'encode', codec: 'aac', bitrate: 128000 },
+  container: 'mp4',
+  faststart: true,
+  subtitles: 'none',
+  trim: { start_ms: 0, end_ms: null },
+};
+
+const HARDWARE_HINT =
+  'Hardware encoders are not available yet: only video.hwaccel="none" is accepted until the doctor capability check verifies the hardware encoder.';
+
+/**
+ * Applies defaults and cross-field rules. Returns every problem at once so the
+ * caller can answer with one `parameter_invalid` listing all fields.
+ */
+export function expandParams(input: unknown, context: ParamsContext = {}): ExpandParamsResult {
+  const parsed = paramsInputSchema.safeParse(input ?? {});
+  if (!parsed.success) {
+    return { ok: false, fields: zodParamsFields(parsed.error) };
+  }
+  const value = parsed.data;
+  const fields: ParamsFieldIssue[] = [];
+  let hint: string | undefined;
+
+  const video = value.video ?? {};
+  const audio = value.audio ?? {};
+  const trim = value.trim ?? {};
+
+  if (video.hwaccel !== undefined && video.hwaccel !== 'none') {
+    fields.push({ field: 'video.hwaccel', reason: 'hardware_not_available' });
+    hint = HARDWARE_HINT;
+  }
+
+  const codec: VideoCodec = video.codec ?? DEFAULT_PARAMS.video.codec;
+  const bitrate = video.bitrate ?? null;
+  // A caller who chooses bitrate must not also receive the codec's default
+  // quality; omission of quality is what selects the codec default.
+  const quality =
+    video.quality === undefined
+      ? bitrate === null
+        ? QUALITY_DEFAULT[codec]
+        : null
+      : video.quality;
+  if (quality === null && bitrate === null) {
+    fields.push({ field: 'video.quality', reason: 'quality_or_bitrate_required' });
+  } else if (quality !== null && bitrate !== null) {
+    fields.push({ field: 'video.quality', reason: 'quality_and_bitrate_exclusive' });
+  } else if (quality !== null && quality > QUALITY_MAX[codec]) {
+    fields.push({ field: 'video.quality', reason: `above_${QUALITY_MAX[codec]}_for_${codec}` });
+  }
+
+  const pixelFormat = video.pixel_format ?? DEFAULT_PARAMS.video.pixel_format;
+  if (pixelFormat === 'yuv420p10le' && codec === 'h264') {
+    // libx264 10-bit depends on the build; encoder-matrix.md does not promise it.
+    fields.push({ field: 'video.pixel_format', reason: 'codec_does_not_support_10bit' });
+  }
+
+  const advanced = video.advanced ?? {};
+  if (advanced.tune !== undefined && codec !== 'h264' && codec !== 'hevc') {
+    fields.push({ field: 'video.advanced.tune', reason: 'tune_requires_h264_or_hevc' });
+  }
+  if (advanced.profile !== undefined && !VIDEO_PROFILE_BY_CODEC[codec].includes(advanced.profile)) {
+    fields.push({ field: 'video.advanced.profile', reason: `not_supported_by_${codec}` });
+    hint ??= `Profile for ${codec}: ${VIDEO_PROFILE_BY_CODEC[codec].slice(0, 6).join(', ')}${VIDEO_PROFILE_BY_CODEC[codec].length > 6 ? ', …' : ''}.`;
+  }
+
+  const container = value.container ?? DEFAULT_PARAMS.container;
+  if (!CONTAINER_VIDEO_CODECS[container].includes(codec)) {
+    fields.push({ field: 'container', reason: `incompatible_with_${codec}` });
+  }
+
+  const audioMode = audio.mode ?? DEFAULT_PARAMS.audio.mode;
+  let audioCodec: AudioCodec | null;
+  let audioBitrate: number | null;
+  if (audioMode === 'encode') {
+    audioCodec = audio.codec === undefined ? DEFAULT_PARAMS.audio.codec : audio.codec;
+    audioBitrate = audio.bitrate === undefined ? DEFAULT_PARAMS.audio.bitrate : audio.bitrate;
+    if (audioCodec === null) {
+      fields.push({ field: 'audio.codec', reason: 'required_when_mode_encode' });
+    } else if (!CONTAINER_AUDIO_CODECS[container].includes(audioCodec)) {
+      fields.push({ field: 'audio.codec', reason: `incompatible_with_${container}` });
+    }
+  } else {
+    audioCodec = audio.codec ?? null;
+    audioBitrate = audio.bitrate ?? null;
+    if (audioCodec !== null) {
+      fields.push({ field: 'audio.codec', reason: 'must_be_null_for_copy_or_none' });
+    }
+    if (audioBitrate !== null) {
+      fields.push({ field: 'audio.bitrate', reason: 'must_be_null_for_copy_or_none' });
+    }
+  }
+
+  const subtitles = value.subtitles ?? DEFAULT_PARAMS.subtitles;
+  if (subtitles === 'copy' && container !== 'mkv') {
+    // interface.md §5.6: mp4 subtitle compatibility is not promised in V1.
+    fields.push({ field: 'subtitles', reason: 'copy_requires_mkv' });
+  }
+
+  const startMs = trim.start_ms ?? 0;
+  const endMs = trim.end_ms ?? null;
+  if (endMs !== null && endMs <= startMs) {
+    fields.push({ field: 'trim.end_ms', reason: 'end_not_after_start' });
+  } else if (
+    endMs !== null &&
+    typeof context.duration_ms === 'number' &&
+    context.duration_ms > 0 &&
+    endMs > context.duration_ms
+  ) {
+    fields.push({ field: 'trim.end_ms', reason: 'end_exceeds_source_duration' });
+  }
+
+  if (fields.length > 0) {
+    return hint === undefined ? { ok: false, fields } : { ok: false, fields, hint };
+  }
+
+  return {
+    ok: true,
+    params: {
+      video: {
+        codec,
+        hwaccel: 'none',
+        quality,
+        bitrate,
+        speed: video.speed ?? DEFAULT_PARAMS.video.speed,
+        resolution: video.resolution ?? DEFAULT_PARAMS.video.resolution,
+        fps: video.fps ?? null,
+        pixel_format: pixelFormat,
+        advanced,
+      },
+      audio: { mode: audioMode, codec: audioCodec, bitrate: audioBitrate },
+      container,
+      faststart: value.faststart ?? DEFAULT_PARAMS.faststart,
+      subtitles,
+      trim: { start_ms: startMs, end_ms: endMs },
+    },
+  };
+}
+
+function zodParamsFields(error: { issues: readonly unknown[] }): ParamsFieldIssue[] {
+  const fields: ParamsFieldIssue[] = [];
+  for (const raw of error.issues) {
+    const issue = raw as {
+      code: string;
+      path?: Array<string | number | symbol>;
+      keys?: string[];
+      message?: string;
+    };
+    const path = (issue.path ?? []).map(String).join('.');
+    if (issue.code === 'unrecognized_keys' && Array.isArray(issue.keys)) {
+      for (const key of issue.keys) {
+        fields.push({ field: path === '' ? key : `${path}.${key}`, reason: 'unknown_key' });
+      }
+      continue;
+    }
+    fields.push({ field: path === '' ? 'params' : path, reason: reasonFor(issue.code) });
+  }
+  return fields;
+}
+
+function reasonFor(code: string): string {
+  switch (code) {
+    case 'invalid_type':
+      return 'wrong_type';
+    case 'invalid_value':
+    case 'invalid_enum_value':
+      return 'not_allowed';
+    case 'too_small':
+      return 'below_minimum';
+    case 'too_big':
+      return 'above_maximum';
+    case 'invalid_format':
+      return 'bad_format';
+    default:
+      return code;
+  }
+}
+
+/**
+ * Canonical JSON with sorted keys at every level. Numbers use the shortest
+ * round-trip form JavaScript already produces; `-0` is folded to `0`.
+ */
+export function canonicalStringify(value: unknown): string {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') {
+    return JSON.stringify(value);
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError('canonical JSON cannot represent a non-finite number');
+    }
+    return Object.is(value, -0) ? '0' : JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalStringify(item)).join(',')}]`;
+  }
+  if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort();
+    const parts = keys.map((key) => `${JSON.stringify(key)}:${canonicalStringify(record[key])}`);
+    return `{${parts.join(',')}}`;
+  }
+  throw new TypeError(`canonical JSON cannot represent ${typeof value}`);
+}
+
+/** The exact byte string `params_hash` is computed over. */
+export function canonicalParamsJson(params: ExpandedParams): string {
+  return canonicalStringify({ ...params, params_contract: PARAMS_CONTRACT });
+}

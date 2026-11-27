@@ -1,0 +1,435 @@
+import { afterEach, describe, expect, test } from 'bun:test';
+import { statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { taskDetailSchema, trialPreviewDataSchema, trialResponseSchema } from '@ffbeacon/contract';
+import type { ProbeIo } from '../src/server/service/probe';
+import {
+  bearer,
+  cleanupAll,
+  type Harness,
+  insertTestMedia,
+  makeHarness,
+  readEnvelope,
+} from './support';
+
+afterEach(cleanupAll);
+
+async function postTrial(
+  harness: Harness,
+  body: unknown,
+  headers: Record<string, string> = bearer,
+): Promise<Response> {
+  return harness.app.request('/api/trial', {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+async function postPreview(
+  harness: Harness,
+  body: unknown,
+  headers: Record<string, string> = bearer,
+): Promise<Response> {
+  return harness.app.request('/api/trial/preview', {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+function countTasks(harness: Harness): number {
+  return (
+    harness.ctx.db.query<{ total: number }, []>('SELECT COUNT(*) AS total FROM tasks').get()
+      ?.total ?? 0
+  );
+}
+
+async function detailOf(harness: Harness, id: string) {
+  const response = await harness.app.request(`/api/tasks/${id}`, { headers: bearer });
+  const envelope = await readEnvelope(response);
+  return taskDetailSchema.parse(envelope.data);
+}
+
+function probeFixture(): unknown {
+  return {
+    streams: [
+      {
+        index: 0,
+        codec_type: 'video',
+        codec_name: 'h264',
+        width: 1920,
+        height: 1080,
+        pix_fmt: 'yuv420p',
+        sample_aspect_ratio: '1:1',
+        display_aspect_ratio: '16:9',
+        r_frame_rate: '30/1',
+        avg_frame_rate: '30/1',
+      },
+    ],
+    format: {
+      format_name: 'mov,mp4,m4a,3gp,3g2,mj2',
+      duration: '2.0',
+      size: '250000',
+      bit_rate: '1000000',
+    },
+  };
+}
+
+function probeIo(): ProbeIo {
+  return {
+    statFile(path) {
+      try {
+        const stats = statSync(path);
+        return {
+          size: stats.size,
+          mtimeMs: Math.round(stats.mtimeMs),
+          isFile: stats.isFile(),
+          realPath: path,
+        };
+      } catch {
+        return null;
+      }
+    },
+    hashFile: async () => 'b'.repeat(64),
+    runProbe: async () => ({
+      ok: true,
+      exitCode: 0,
+      json: probeFixture(),
+      stderrTail: '',
+      timedOut: false,
+    }),
+    now: () => Date.UTC(2026, 10, 19),
+  };
+}
+
+describe('POST /api/trial', () => {
+  test('creates a queued trial with compiled argv and a stable params hash', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const response = await postTrial(harness, { media_id: media.id, params: {} });
+    expect(response.status).toBe(201);
+    const envelope = await readEnvelope(response);
+    const data = trialResponseSchema.parse(envelope.data);
+    expect(data.media_id).toBe(media.id);
+    expect(data.tasks).toHaveLength(1);
+    expect(data.tasks[0]?.status).toBe('queued');
+    expect(data.tasks[0]?.reused_from).toBeNull();
+
+    const detail = await detailOf(harness, data.tasks[0]!.id);
+    expect(detail.summary.kind).toBe('trial');
+    expect(detail.argv).toContain('-i');
+    expect(detail.argv).toContain(media.path);
+    expect(detail.argv).toContain('libx264');
+    expect(detail.argv).toContain('-crf');
+    expect(detail.argv).toContain('+faststart');
+    expect(detail.output_path).toContain(join('tmp', 'trials'));
+    expect(detail.params_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(detail.params_contract).toBe(1);
+    expect(detail.params).toMatchObject({
+      video: { codec: 'h264', quality: 23, bitrate: null },
+      container: 'mp4',
+    });
+    expect(detail.compiled?.encoder).toBe('libx264');
+    expect(detail.compiled?.quality_value).toBe(23);
+  });
+
+  test('dedupe reuses a done trial only when the comparison context matches', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const first = trialResponseSchema.parse(
+      (await readEnvelope(await postTrial(harness, { media_id: media.id, params: {}, dedupe: true })))
+        .data,
+    );
+    const firstId = first.tasks[0]!.id;
+    const metricsFor = (chain: string): string =>
+      JSON.stringify({
+        output_bytes: 1234,
+        bitrate_kbps: 5,
+        ssim: 0.98,
+        psnr: 40,
+        reference: {
+          measure_ctx: {
+            version: 1,
+            sample_ranges: [{ start_ms: 0, end_ms: null }],
+            reference_chain: chain,
+          },
+        },
+        measured_at: '2026-11-23T00:00:00.000Z',
+      });
+    harness.ctx.db.run("UPDATE tasks SET status = 'done', output_bytes = 1234, metrics_json = ? WHERE id = ?", [
+      metricsFor('format=yuv420p'),
+      firstId,
+    ]);
+
+    const detail = await detailOf(harness, firstId);
+    expect(detail.summary.status).toBe('done');
+    expect(detail.summary.ssim).toBe(0.98);
+    expect(detail.metrics?.psnr).toBe(40);
+
+    const reused = trialResponseSchema.parse(
+      (await readEnvelope(await postTrial(harness, { media_id: media.id, params: {}, dedupe: true })))
+        .data,
+    );
+    expect(reused.tasks).toEqual([{ id: firstId, status: 'done', reused_from: firstId }]);
+    expect(countTasks(harness)).toBe(1);
+
+    // Same hash and fingerprint, different reference chain: not a reuse.
+    harness.ctx.db.run('UPDATE tasks SET metrics_json = ? WHERE id = ?', [
+      metricsFor('fps=30,format=yuv420p'),
+      firstId,
+    ]);
+    const fresh = trialResponseSchema.parse(
+      (await readEnvelope(await postTrial(harness, { media_id: media.id, params: {}, dedupe: true })))
+        .data,
+    );
+    expect(fresh.tasks[0]?.reused_from).toBeNull();
+    expect(fresh.tasks[0]?.status).toBe('queued');
+    expect(countTasks(harness)).toBe(2);
+  });
+
+  test('a batch shares one group and survives an unrelated invalid request', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const response = await postTrial(harness, {
+      media_id: media.id,
+      params: [{ video: { quality: 20 } }, { video: { codec: 'hevc', quality: 28 } }],
+    });
+    expect(response.status).toBe(201);
+    const envelope = await readEnvelope(response);
+    const data = trialResponseSchema.parse(envelope.data);
+    expect(data.tasks).toHaveLength(2);
+    expect(new Set(data.tasks.map((task) => task.id)).size).toBe(2);
+
+    const first = await detailOf(harness, data.tasks[0]!.id);
+    const second = await detailOf(harness, data.tasks[1]!.id);
+    expect(first.summary.group_id).toBe(data.group_id);
+    expect(second.summary.group_id).toBe(data.group_id);
+    expect(first.summary.group_id).toBe(second.summary.group_id);
+
+    const bad = await postTrial(harness, {
+      media_id: media.id,
+      params: [{ video: { quality: 20 } }, { video: { quality: 20, bitrate: 2_000_000 } }],
+    });
+    expect(bad.status).toBe(400);
+    const badEnvelope = await readEnvelope(bad);
+    expect(badEnvelope.error?.code).toBe('parameter_invalid');
+    expect(badEnvelope.error?.details).toMatchObject({
+      fields: [{ field: 'video.quality', reason: 'quality_and_bitrate_exclusive' }],
+    });
+
+    // The invalid batch wrote nothing: the group still has exactly two rows.
+    const list = await harness.app.request(`/api/tasks?group=${data.group_id}`, {
+      headers: bearer,
+    });
+    const listEnvelope = await readEnvelope(list);
+    expect((listEnvelope.data as { tasks: unknown[] }).tasks).toHaveLength(2);
+  });
+
+  test('a mid-batch insert failure leaves no rows queued', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+    // One existing row makes "the second insert of the batch" deterministic: the
+    // trigger aborts as soon as a second row would exist.
+    harness.ctx.db.run(
+      `INSERT INTO tasks (id, seq, kind, status, created_at)
+       VALUES ('t_seed', 0, 'trial', 'done', '2026-11-19T00:00:00.000Z')`,
+    );
+    harness.ctx.db.run(
+      `CREATE TRIGGER fail_second_insert BEFORE INSERT ON tasks
+       WHEN (SELECT COUNT(*) FROM tasks) >= 2
+       BEGIN SELECT RAISE(ABORT, 'boom'); END`,
+    );
+
+    const response = await postTrial(harness, {
+      media_id: media.id,
+      params: [{ video: { quality: 20 } }, { video: { codec: 'hevc', quality: 28 } }],
+    });
+    expect(response.ok).toBe(false);
+
+    const count = harness.ctx.db
+      .query<{ total: number }, []>('SELECT COUNT(*) AS total FROM tasks')
+      .get();
+    // The first insert was rolled back with the failed one.
+    expect(count?.total).toBe(1);
+  });
+
+  test('a preset and its expanded params produce the same params_hash', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const fromPreset = await postTrial(harness, { media_id: media.id, preset: 'web-1080p' });
+    const fromParams = await postTrial(harness, {
+      media_id: media.id,
+      params: {
+        video: { codec: 'h264', quality: 23, speed: 'medium', resolution: '1080p' },
+        audio: { mode: 'encode', codec: 'aac', bitrate: 128000 },
+        container: 'mp4',
+        faststart: true,
+        subtitles: 'none',
+      },
+    });
+    expect(fromPreset.status).toBe(201);
+    expect(fromParams.status).toBe(201);
+
+    const presetData = trialResponseSchema.parse((await readEnvelope(fromPreset)).data);
+    const paramsData = trialResponseSchema.parse((await readEnvelope(fromParams)).data);
+    const presetDetail = await detailOf(harness, presetData.tasks[0]!.id);
+    const paramsDetail = await detailOf(harness, paramsData.tasks[0]!.id);
+    expect(presetDetail.params_hash).toBe(paramsDetail.params_hash);
+    expect(presetDetail.params).toEqual(paramsDetail.params);
+  });
+
+  test('an unknown preset is not_found and writes nothing', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const response = await postTrial(harness, { media_id: media.id, preset: 'nope' });
+    expect(response.status).toBe(404);
+    const envelope = await readEnvelope(response);
+    expect(envelope.error?.code).toBe('not_found');
+  });
+
+  test('an unknown media id is not_found', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const response = await postTrial(harness, { media_id: 'm_missing', params: {} });
+    expect(response.status).toBe(404);
+  });
+
+  test('requires auth and validates the request body', async () => {
+    const harness = makeHarness();
+    const noAuth = await postTrial(harness, { media_id: 'm_x', params: {} }, {});
+    expect(noAuth.status).toBe(401);
+
+    const media = insertTestMedia(harness);
+    const missingParams = await postTrial(harness, { media_id: media.id });
+    expect(missingParams.status).toBe(400);
+
+    const twoSources = await postTrial(harness, {
+      media_id: media.id,
+      source: join(harness.root, 'a.mp4'),
+      params: {},
+    });
+    expect(twoSources.status).toBe(400);
+  });
+
+  test('--source probes synchronously and returns the media id', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: 'C:/bin/ffprobe.exe' },
+      deps: { probeIo: probeIo() },
+    });
+    const source = join(harness.root, 'clip.mp4');
+    writeFileSync(source, 'not really a video');
+
+    const response = await postTrial(harness, { source, params: {} });
+    expect(response.status).toBe(201);
+    const data = trialResponseSchema.parse((await readEnvelope(response)).data);
+    expect(data.media_id).toStartWith('m_');
+    expect(data.tasks[0]?.status).toBe('queued');
+  });
+
+  test('a relative --source is rejected instead of resolved against the server cwd', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: 'C:/bin/ffprobe.exe' },
+      deps: { probeIo: probeIo() },
+    });
+    const response = await postTrial(harness, { source: 'clip.mp4', params: {} });
+    expect(response.status).toBe(400);
+    const envelope = await readEnvelope(response);
+    expect(envelope.error?.details).toMatchObject({
+      fields: [{ field: 'path', reason: 'not_absolute' }],
+    });
+  });
+});
+
+describe('POST /api/trial/preview', () => {
+  test('returns the compiled plan without writing a task row', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const previewResponse = await postPreview(harness, { media_id: media.id, params: {} });
+    expect(previewResponse.status).toBe(200);
+    const preview = trialPreviewDataSchema.parse((await readEnvelope(previewResponse)).data);
+    expect(preview.media_id).toBe(media.id);
+    expect(preview.items).toHaveLength(1);
+    const item = preview.items[0]!;
+    expect(item.argv).toContain('libx264');
+    expect(item.argv.at(-1)).toContain(join('tmp', 'trials', 'preview.mp4'));
+    expect(item.params).toMatchObject({ video: { codec: 'h264', quality: 23 } });
+    expect(item.compiled.encoder).toBe('libx264');
+    expect(item.params_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    const count = harness.ctx.db
+      .query<{ total: number }, []>('SELECT COUNT(*) AS total FROM tasks')
+      .get();
+    expect(count?.total).toBe(0);
+
+    // The enqueue runs the same command apart from the minted output path, and
+    // hashes the same expanded params.
+    const created = await postTrial(harness, { media_id: media.id, params: {} });
+    const data = trialResponseSchema.parse((await readEnvelope(created)).data);
+    const detail = await detailOf(harness, data.tasks[0]!.id);
+    expect(detail.argv.slice(0, -1)).toEqual(item.argv.slice(0, -1));
+    expect(detail.params_hash).toBe(item.params_hash);
+  });
+
+  test('previews every item of a batch and rejects an invalid one without writes', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const batch = await postPreview(harness, {
+      media_id: media.id,
+      params: [{ video: { quality: 20 } }, { video: { codec: 'hevc', quality: 28 } }],
+    });
+    expect(batch.status).toBe(200);
+    const data = trialPreviewDataSchema.parse((await readEnvelope(batch)).data);
+    expect(data.items).toHaveLength(2);
+    expect(data.items[1]?.compiled.encoder).toBe('libx265');
+    expect(data.items[0]?.params_hash).not.toBe(data.items[1]?.params_hash);
+
+    const bad = await postPreview(harness, {
+      media_id: media.id,
+      params: { video: { quality: 20, bitrate: 2_000_000 } },
+    });
+    expect(bad.status).toBe(400);
+    const envelope = await readEnvelope(bad);
+    expect(envelope.error?.details).toMatchObject({
+      fields: [{ field: 'video.quality', reason: 'quality_and_bitrate_exclusive' }],
+    });
+
+    const count = harness.ctx.db
+      .query<{ total: number }, []>('SELECT COUNT(*) AS total FROM tasks')
+      .get();
+    expect(count?.total).toBe(0);
+  });
+
+  test('requires auth and reports an unknown media row', async () => {
+    const harness = makeHarness();
+    const noAuth = await postPreview(harness, { media_id: 'm_x', params: {} }, {});
+    expect(noAuth.status).toBe(401);
+
+    const missing = await postPreview(harness, { media_id: 'm_missing', params: {} });
+    expect(missing.status).toBe(404);
+  });
+});

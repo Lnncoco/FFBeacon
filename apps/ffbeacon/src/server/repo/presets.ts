@@ -1,0 +1,52 @@
+import type { Database } from 'bun:sqlite';
+
+export interface PresetRow {
+  id: string;
+  seq: number;
+  name: string;
+  description: string;
+  params_json: string;
+  builtin: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PresetWrite {
+  id: string;
+  name: string;
+  description: string;
+  params_json: string;
+  builtin: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export function countPresets(db: Database): number {
+  const row = db.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM presets').get();
+  return row?.count ?? 0;
+}
+
+export function listPresets(db: Database): PresetRow[] {
+  return db.query<PresetRow, []>('SELECT * FROM presets ORDER BY seq ASC').all();
+}
+
+export function getPresetByName(db: Database, name: string): PresetRow | null {
+  return db.query<PresetRow, [string]>('SELECT * FROM presets WHERE name = ?').get(name) ?? null;
+}
+
+export function insertPreset(db: Database, seq: number, value: PresetWrite): void {
+  db.run(
+    `INSERT INTO presets (id, seq, name, description, params_json, builtin, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      value.id,
+      seq,
+      value.name,
+      value.description,
+      value.params_json,
+      value.builtin ? 1 : 0,
+      value.created_at,
+      value.updated_at,
+    ],
+  );
+}
