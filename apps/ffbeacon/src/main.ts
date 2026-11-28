@@ -27,7 +27,7 @@ import {
   waitAction,
 } from './cli/actions';
 import { buildProgram, runAction } from './cli/commander';
-import { isJsonOutput } from './output';
+import { isJsonOutput } from './stdio';
 
 const USAGE_HINT = 'Run `ffbeacon --help` to list commands, or `ffbeacon schema` for the contract.';
 

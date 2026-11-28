@@ -7,7 +7,7 @@ import {
   type TaskRow,
 } from '../repo/tasks';
 import type { EventBus } from '../sse';
-import { publishTask } from './publish';
+import { publishTask } from './task-events';
 
 const MAX_STORED_WARNINGS = 20;
 

@@ -1,6 +1,6 @@
 import { APP_VERSION, COMMAND_SPECS, type CommandArg, GLOBAL_ARGS } from '@ffbeacon/contract';
 import { Command, InvalidArgumentError, Option } from 'commander';
-import { isJsonOutput, logError, writeJsonError } from '../output';
+import { isJsonOutput, logError, writeJsonError } from '../stdio';
 import { AppError } from '../server/errors';
 import { type CommandAction, type CommandInvocation, fail } from './actions';
 

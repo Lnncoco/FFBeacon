@@ -49,12 +49,12 @@ import {
   writeJsonEnvelope,
   writeJsonError,
   writeLine,
-} from '../output';
+} from '../stdio';
 import { AppError } from '../server/errors';
 import { dataPaths, resolveDataDir, resolveExecutableDir } from '../server/paths';
 import { runServe } from '../server/serve';
 import { resolveServer, type ServerLocation, type ServerResolution } from './client';
-import { callServer } from './http';
+import { callServer } from './request';
 import { waitForTasks } from './wait';
 
 export interface CommandInvocation {

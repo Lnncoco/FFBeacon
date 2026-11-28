@@ -1,7 +1,7 @@
 import { okEnvelope } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
-import { json } from '../http';
+import { json } from '../reply';
 import { getDoctor } from '../service/doctor';
 
 /** `GET /api/doctor` — capability snapshot, cached until TTL or `?refresh=1`. */

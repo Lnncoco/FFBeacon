@@ -22,7 +22,7 @@ import { TaskDialog } from './components/task-dialog';
 import { TaskQueue } from './components/task-queue';
 import { ThemeToggle } from './components/theme-toggle';
 import { TrialForm } from './components/trial-form';
-import { Dot, Panel, Pill } from './components/ui';
+import { Dot, Panel, Pill } from './components/layout';
 import { type ApiError, cancelTask, cleanupTmp, fetchInfo, toApiError } from './lib/api';
 import { useMediaProbe } from './lib/useMediaProbe';
 import { navigate, routeHref, useRoute } from './lib/useRoute';

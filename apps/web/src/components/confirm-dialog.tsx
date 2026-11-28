@@ -10,7 +10,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { describeExpanded, type Provenance, provenanceCounts } from '../lib/paramsDraft';
-import { Dot } from './ui';
+import { Dot } from './layout';
 
 interface ConfirmDialogProps {
   names: string[];

@@ -4,7 +4,7 @@ node_modules/
 # build output
 dist/
 apps/web/dist/
-apps/ffbeacon/web/
+apps/ffbeacon/embed/
 *.exe
 
 # local runtime data (portable mode writes ./data next to the binary)

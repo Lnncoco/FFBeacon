@@ -9,7 +9,7 @@ import {
 } from '@ffbeacon/contract';
 import { parseProbeJson } from '@ffbeacon/ffmpeg';
 import { AppError } from '../errors';
-import { type ProbeRunResult, runFfprobe } from '../ffprobe';
+import { type ProbeRunResult, runFfprobe } from '../ffprobe-run';
 import { getMediaById } from '../repo/media';
 import { getTaskById, toTaskDetail } from '../repo/tasks';
 

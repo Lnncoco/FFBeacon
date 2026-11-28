@@ -2,7 +2,7 @@ import { okEnvelope, probeRequestSchema } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
 import { AppError } from '../errors';
-import { json, readJsonBody, zodFields } from '../http';
+import { json, readJsonBody, zodFields } from '../reply';
 import { probeMedia } from '../service/probe';
 
 /** `POST /api/probe` — the route only parses and serializes. */

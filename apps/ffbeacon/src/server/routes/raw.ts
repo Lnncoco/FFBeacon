@@ -2,7 +2,7 @@ import { okEnvelope, rawRequestSchema } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
 import { AppError } from '../errors';
-import { json, readJsonBody, zodFields } from '../http';
+import { json, readJsonBody, zodFields } from '../reply';
 import { runRaw } from '../service/raw';
 
 /** `POST /api/raw` — token-only diagnostic passthrough; never creates a task. */

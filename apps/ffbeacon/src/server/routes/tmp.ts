@@ -2,7 +2,7 @@ import { okEnvelope, tmpCleanupDataSchema, tmpCleanupRequestSchema } from '@ffbe
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
 import { AppError } from '../errors';
-import { json, readJsonBody, zodFields } from '../http';
+import { json, readJsonBody, zodFields } from '../reply';
 import { cleanupTrialTemp, trialTempUsage } from '../service/tmp';
 
 /** `POST /api/tmp/cleanup` — manual retention sweep (interface.md §5.5). */

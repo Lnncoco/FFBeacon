@@ -5,7 +5,7 @@ import { AppError } from '../errors';
 import { cancelTaskRow, getTaskById, type TaskRow } from '../repo/tasks';
 import type { TaskRunner } from '../runner';
 import type { EventBus } from '../sse';
-import { publishTask } from './publish';
+import { publishTask } from './task-events';
 
 export interface CancelRuntime {
   events?: EventBus;

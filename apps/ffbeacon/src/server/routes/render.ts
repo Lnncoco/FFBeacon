@@ -3,7 +3,7 @@ import type { Context } from 'hono';
 import type { ServerContext } from '../app';
 import { currentBuild } from '../build';
 import { AppError } from '../errors';
-import { json, readJsonBody, zodFields } from '../http';
+import { json, readJsonBody, zodFields } from '../reply';
 import { loadCapabilitySnapshot } from '../service/doctor';
 import { createRenderDraft, type RenderRuntime } from '../service/render';
 

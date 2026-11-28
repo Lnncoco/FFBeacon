@@ -2,7 +2,7 @@ import { okEnvelope } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
 import { AppError } from '../errors';
-import { json } from '../http';
+import { json } from '../reply';
 import { cancelTasks } from '../service/cancel';
 
 /** `POST /api/tasks/:id/cancel`; the id comes from the path only. */

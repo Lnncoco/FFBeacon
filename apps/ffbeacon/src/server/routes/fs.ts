@@ -1,7 +1,7 @@
 import { okEnvelope } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
-import { json } from '../http';
+import { json } from '../reply';
 import { defaultFsIo, type FsIo, listDirectory } from '../service/fs';
 
 /** `GET /api/fs` — read-only local browser for the picker. */

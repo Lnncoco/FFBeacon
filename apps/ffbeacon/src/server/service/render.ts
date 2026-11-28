@@ -30,7 +30,7 @@ import {
 import type { EventBus } from '../sse';
 import { expandOrThrow, paramsHashFor } from './params';
 import type { ProbeIo } from './probe';
-import { publishTask } from './publish';
+import { publishTask } from './task-events';
 import { resolveMedia, resolvePreset } from './trial';
 
 export interface RenderRuntime {

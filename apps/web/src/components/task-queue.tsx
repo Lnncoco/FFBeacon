@@ -20,7 +20,7 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { isFinishingPhase } from '../lib/taskPhase';
 import { formatBytes, formatDuration } from './source-panel';
-import { Dot, type DotTone } from './ui';
+import { Dot, type DotTone } from './layout';
 
 interface TaskQueueProps {
   tasks: TaskSummary[];

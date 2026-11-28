@@ -5,7 +5,7 @@ import { cn } from '@/lib/cn';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
 import type { TaskStream } from '../lib/useTaskStream';
 import { formatBytes, formatDuration } from './source-panel';
-import { Pill } from './ui';
+import { Pill } from './layout';
 
 interface RunPanelProps {
   tasks: TaskSummary[];

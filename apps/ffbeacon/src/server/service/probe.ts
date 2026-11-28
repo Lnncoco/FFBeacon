@@ -5,7 +5,7 @@ import { mediaFactsSchema, type ProbeData } from '@ffbeacon/contract';
 import { parseProbeJson } from '@ffbeacon/ffmpeg';
 import { withWriteTx } from '../db';
 import { AppError } from '../errors';
-import { type ProbeRunResult, runFfprobe } from '../ffprobe';
+import { type ProbeRunResult, runFfprobe } from '../ffprobe-run';
 import { hashFileSampled, isCurrentFingerprint } from '../hash';
 import {
   findMediaForCache,

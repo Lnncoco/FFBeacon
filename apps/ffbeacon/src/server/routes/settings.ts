@@ -1,7 +1,7 @@
 import { okEnvelope, settingsUpdateDataSchema } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
-import { json, readJsonBody } from '../http';
+import { json, readJsonBody } from '../reply';
 import { applySettings, readSettings } from '../service/settings';
 
 /**

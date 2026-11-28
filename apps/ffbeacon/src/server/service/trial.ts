@@ -33,7 +33,7 @@ import type { EventBus } from '../sse';
 import { measureContextOf } from './metrics';
 import { expandOrThrow, paramsHashFor } from './params';
 import { type ProbeIo, probeMedia } from './probe';
-import { publishTask } from './publish';
+import { publishTask } from './task-events';
 import { trialTempUsage } from './tmp';
 
 export interface TrialRuntime {

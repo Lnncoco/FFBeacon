@@ -35,7 +35,7 @@ import {
   rememberSource,
 } from '../lib/recentSources';
 import { type MediaItem, type MediaState, mediaProgress } from '../lib/useMediaProbe';
-import { BeaconMark, Dot, Panel, Pill } from './ui';
+import { BeaconMark, Dot, Panel, Pill } from './layout';
 
 interface SourcePanelProps {
   media: MediaState;

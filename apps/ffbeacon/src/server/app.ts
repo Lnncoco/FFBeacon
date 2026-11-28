@@ -35,7 +35,7 @@ import {
 } from './auth';
 import { readCounts, readMeta } from './db';
 import { AppError } from './errors';
-import { json } from './http';
+import { json } from './reply';
 import { cancelRoute } from './routes/cancel';
 import { doctorRoute } from './routes/doctor';
 import { eventsRoute } from './routes/events';

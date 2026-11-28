@@ -10,13 +10,13 @@ import {
   type ServerFile,
 } from '@ffbeacon/contract';
 import open from 'open';
-import { isJsonOutput, logError, logInfo, writeJsonEnvelope } from '../output';
+import { isJsonOutput, logError, logInfo, writeJsonEnvelope } from '../stdio';
 import { createApp, type ServerContext } from './app';
 import { BUILD_COMMIT, currentBuild } from './build';
 import { loadConfig } from './config';
 import { openDatabase, readMeta } from './db';
 import { AppError } from './errors';
-import { detectFfmpeg } from './ffmpeg';
+import { detectFfmpeg } from './ffmpeg-path';
 import { bindWithPortPolicy } from './listen';
 import { clearIfStale, isProcessAlive, readLock, releaseLock, tryAcquireLock } from './lock';
 import {
@@ -364,7 +364,7 @@ function waitForShutdown(
 }
 
 function resolveWebRoot(moduleDir: string): string {
-  const candidates = [join(moduleDir, 'web'), join(moduleDir, '..', '..', 'web')];
+  const candidates = [join(moduleDir, 'embed'), join(moduleDir, '..', '..', 'embed')];
   for (const candidate of candidates) {
     if (existsSync(join(candidate, 'index.html'))) {
       return candidate;

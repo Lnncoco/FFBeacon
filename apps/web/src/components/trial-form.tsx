@@ -33,7 +33,7 @@ import { ConfirmDialog } from './confirm-dialog';
 import { type DraftPatch, ParamsEditor } from './params-editor';
 import { PresetManagerDialog } from './preset-manager-dialog';
 import { formatBytes, formatDuration } from './source-panel';
-import { Panel } from './ui';
+import { Panel } from './layout';
 
 interface TrialFormProps {
   media: MediaState;

@@ -20,7 +20,7 @@ import {
   orderCompareEntries,
 } from '../lib/compare';
 import { formatBytes } from './source-panel';
-import { Pill, type PillTone } from './ui';
+import { Pill, type PillTone } from './layout';
 
 interface CompareDialogProps {
   groupId: string;

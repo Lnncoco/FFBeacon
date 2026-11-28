@@ -2,7 +2,7 @@ import { okEnvelope } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
 import { AppError } from '../errors';
-import { json } from '../http';
+import { json } from '../reply';
 import { verifyTask } from '../service/verify';
 
 /** `GET /api/tasks/:id/verify` — read-only checks against a done task's output. */

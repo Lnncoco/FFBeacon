@@ -1,7 +1,7 @@
 import { okEnvelope } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
-import { json } from '../http';
+import { json } from '../reply';
 import { readTaskLog } from '../service/log';
 
 /** `GET /api/tasks/:id/log?tail=&cursor=` (interface.md §8). */

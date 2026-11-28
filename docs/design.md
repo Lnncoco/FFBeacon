@@ -118,8 +118,8 @@ apps/
         ffprobe-run.ts         # 运行 ffprobe 并取 JSON
         process.ts             # 子进程执行、stderr 尾部、超时
         routes/                # 端点薄层：解析入参 → service → 序列化
-        services/              # 业务判断唯一所在地
-        repositories/          # SQL 与行映射，唯一写库处
+        service/               # 业务判断唯一所在地
+        repo/                  # SQL 与行映射，唯一写库处
     embed/                     # 构建生成的前端资源，不入库
   web/                         # React + Vite；只依赖 contract
     src/
@@ -141,8 +141,8 @@ docs/
 | -------------------- | --------------------------------------------- | ---------------------------------- |
 | `cli/`               | 解析参数、调用服务、格式化输出                | 业务判断、SQL、直接 spawn ffmpeg   |
 | `server/routes/`     | 一个端点：解析入参、调一个 service、写信封    | SQL、ffmpeg、跨 route 复用业务逻辑 |
-| `server/services/`   | 业务判断、事务边界、调用 repository/runner/ffmpeg | HTTP 类型、直接返回 Hono Response |
-| `server/repositories/` | SQL 与行映射                               | 业务规则、ffmpeg、HTTP             |
+| `server/service/`    | 业务判断、事务边界、调用 repo/runner/ffmpeg   | HTTP 类型、直接返回 Hono Response  |
+| `server/repo/`       | SQL 与行映射                                  | 业务规则、ffmpeg、HTTP             |
 | `server/*.ts`        | 单一基础设施能力                              | 互相塞业务                         |
 | `packages/contract`  | 契约与校验                                    | Node/Bun/React import              |
 | `packages/ffmpeg`    | 纯计算：能力映射、argv 编译、probe 解析、进度 | 文件系统、进程、时钟               |
@@ -156,7 +156,7 @@ docs/
 
 `tasks` 列表与详情、`trial`、`render`、`review`（confirm/reject）、`cancel`、`events`（SSE）、`probe`、`doctor`、`presets`、`settings`、`fs`（目录浏览）、`media`（源/产物/缩略图）、`log`、`tmp`（清理）、`raw`、`verify`。
 
-**`server/services/`（一域一文件）**
+**`server/service/`（一域一文件）**
 
 - 任务：`trial`、`render`、`tasks`、`cancel`、`recovery`、`task-events`、`params`。
 - 媒体：`probe`、`metrics`、`thumbnail`、`media-file`。
@@ -191,14 +191,14 @@ contract ─────> （仅 zod）
 服务内部：
 
 ```text
-app.ts ─> routes/ ─> services/ ─> repositories/ ─> db.ts
-                          └────> runner/ / process.ts / ffmpeg-path.ts / ffprobe-run.ts / fs-json.ts
+app.ts ─> routes/ ─> service/ ─> repo/ ─> db.ts
+                         └────> runner.ts / process.ts / ffmpeg-path.ts / ffprobe-run.ts / fs-json.ts
 ```
 
 ### 5.5 新文件落位规则
 
-- 新端点 = contract schema + `routes/x.ts` + `services/x.ts`（需要持久化再加 `repositories/x.ts`）+ 测试；不准直接写进 `app.ts`。
-- 新业务规则只进 `services/`；route 里出现 `if` 业务分支即为越界。
+- 新端点 = contract schema + `routes/x.ts` + `service/x.ts`（需要持久化再加 `repo/x.ts`）+ 测试；不准直接写进 `app.ts`。
+- 新业务规则只进 `service/`；route 里出现 `if` 业务分支即为越界。
 - 新 ffmpeg 参数映射只进 `packages/ffmpeg`；不得在 service 里拼 argv。
 - 新 UI 状态进 `lib/` 的 hook 或纯函数；不引入全局 store。
 - 新基础设施文件放 `server/*.ts`，只做一件事；需要协调两块业务时应下沉为 service。
@@ -210,7 +210,7 @@ app.ts ─> routes/ ─> services/ ─> repositories/ ─> db.ts
 | -------------------------------- | ------------------------------------------------------------ |
 | `apps/ffbeacon/embed/`           | 构建产物（复制自 `apps/web/dist`），不入库，构建脚本生成      |
 | `packages/ffmpeg` 类型重复       | 保留；故意重复 contract 的结构类型，保持零依赖，由 app 校验后调用 |
-| `services/log.ts` / `log-sink.ts` | 保留；读与写分工，职责见 §5.3                                |
+| `service/log.ts` / `log-sink.ts`  | 保留；读与写分工，职责见 §5.3                                |
 | `lib/` 内的 `use*` hooks         | 保留；新增 hook 仍放 `lib/`，不引入第二套 hooks 目录          |
 
 除上表外没有命名例外：同名不同义的模块一律改名，不用“计划内例外”解释。

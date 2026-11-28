@@ -6,7 +6,7 @@ import {
 } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
-import { json, readJsonBody } from '../http';
+import { json, readJsonBody } from '../reply';
 import { listPresets, type PresetRow } from '../repo/presets';
 import { createPreset, removePreset, updatePreset } from '../service/presets';
 

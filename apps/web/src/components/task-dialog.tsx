@@ -39,7 +39,7 @@ import {
 import { filterKeyLines } from '../lib/taskLog';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
 import { formatBytes } from './source-panel';
-import { Dot, Field, Panel, Pill } from './ui';
+import { Dot, Field, Panel, Pill } from './layout';
 
 interface TaskDialogProps {
   taskId: string;
