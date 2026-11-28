@@ -116,7 +116,8 @@ export function readTaskDetail(db: Database, id: string): TaskDetail {
     );
   }
   const media = row.media_id ? getMediaById(db, row.media_id) : null;
-  const detail = toTaskDetail(row, media);
+  const outputMedia = row.output_media_id ? getMediaById(db, row.output_media_id) : null;
+  const detail = toTaskDetail(row, media, outputMedia);
   // `show` carries a short log tail so a failed trial is diagnosable without a
   // second call (interface.md §5.3 `show`).
   detail.log_tail = readLogTail(row.log_path, 20);

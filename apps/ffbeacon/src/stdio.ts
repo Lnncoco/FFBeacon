@@ -32,10 +32,7 @@ export function logInfo(text: string): void {
   process.stderr.write(`${text}\n`);
 }
 
-/**
- * interface.md §4.2. Phase 0 has no wait/timeout command yet; codes 3 and 5 are
- * still reachable through discovery and unexpected failures.
- */
+/** docs/spec.md §1.3: the only codes that differ from the generic failure. */
 export function exitCodeForError(code: ErrorCode): number {
   switch (code) {
     case 'not_found':

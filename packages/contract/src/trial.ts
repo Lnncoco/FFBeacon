@@ -4,10 +4,12 @@ import { expandedParamsSchema, paramsInputSchema } from './params';
 import { taskCompiledSchema, taskStatusSchema, taskSummarySchema } from './tasks';
 
 /**
- * Trial creation (interface.md §5.3 `trial`, §8 `POST /api/trial`).
+ * Trial creation (docs/spec.md §3.2, §5.3 `trial`, §8 `POST /api/trial`).
  *
  * `params` accepts one object or a non-empty array (batch). A batch shares one
- * `group_id` and the response lists every created or reused task.
+ * `group_id` and the response lists every created or reused task. `metrics`
+ * opts the run into SSIM/PSNR measurement (§3.9); without it only output size
+ * and bitrate are recorded, and dedupe matches rows with the same metric shape.
  */
 export const createdBySchema = z
   .string()
@@ -21,6 +23,8 @@ export const trialRequestSchema = z
     source: z.string().min(1).max(4096).optional(),
     params: z.union([paramsInputSchema, z.array(paramsInputSchema).min(1).max(20)]).optional(),
     preset: z.string().min(1).max(128).optional(),
+    /** Let `suggest` pick the candidates (docs/spec.md §5.2 `trial --auto`). */
+    auto: z.boolean().default(false),
     group: z
       .string()
       .min(1)
@@ -28,6 +32,7 @@ export const trialRequestSchema = z
       .regex(/^[A-Za-z0-9_-]+$/, 'group ids are letters, digits, underscore and dash')
       .optional(),
     dedupe: z.boolean().default(true),
+    metrics: z.boolean().default(false),
     created_by: createdBySchema.default('cli'),
   })
   .superRefine((value, ctx) => {
@@ -38,6 +43,16 @@ export const trialRequestSchema = z
         path: ['media_id'],
       });
     }
+    if (value.auto) {
+      if (value.params !== undefined || value.preset !== undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          message: 'params and preset are not allowed with auto',
+          path: ['params'],
+        });
+      }
+      return;
+    }
     if ((value.params === undefined) === (value.preset === undefined)) {
       ctx.addIssue({
         code: 'custom',
@@ -47,7 +62,7 @@ export const trialRequestSchema = z
     }
   });
 export type TrialRequest = z.infer<typeof trialRequestSchema>;
-/** What a caller may send; `dedupe` and `created_by` have defaults. */
+/** What a caller may send; `dedupe`, `metrics` and `created_by` have defaults. */
 export type TrialRequestInput = z.input<typeof trialRequestSchema>;
 
 export const trialTaskResultSchema = z.strictObject({

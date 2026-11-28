@@ -17,6 +17,8 @@ export const mediaAudioTrackSchema = z.strictObject({
   codec: z.string().nullable(),
   channels: z.number().int().nullable(),
   sample_rate: z.number().int().nullable(),
+  /** Track bitrate in bps; null when ffprobe does not report one. */
+  bitrate: z.number().int().nullable(),
   language: z.string().nullable(),
 });
 export type MediaAudioTrack = z.infer<typeof mediaAudioTrackSchema>;
@@ -46,6 +48,10 @@ export const mediaFactsSchema = z.strictObject({
   bit_depth: z.number().int().nullable(),
   hdr: z.boolean(),
   color: mediaColorSchema,
+  /** Compact mastering-display side-data summary, e.g. `bt2020, 1000 nits`. */
+  mastering_display: z.string().nullable(),
+  /** `MaxCLL` from the content-light-level side data, in nits. */
+  max_cll: z.number().int().nullable(),
   video_codec: z.string().nullable(),
   audio: z.array(mediaAudioTrackSchema),
   subtitle_count: z.number().int().nonnegative(),

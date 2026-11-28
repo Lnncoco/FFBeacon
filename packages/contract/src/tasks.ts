@@ -21,7 +21,14 @@ export const taskStatusSchema = z.enum([
 ]);
 export type TaskStatus = z.infer<typeof taskStatusSchema>;
 
-export const taskPhaseSchema = z.enum(['probing', 'encoding', 'muxing', 'verifying', 'finalizing']);
+export const taskPhaseSchema = z.enum([
+  'probing',
+  'encoding',
+  'measuring',
+  'muxing',
+  'verifying',
+  'finalizing',
+]);
 export type TaskPhase = z.infer<typeof taskPhaseSchema>;
 
 /** What an agent should do next, derived from `status` and returned explicitly. */
@@ -89,8 +96,6 @@ export const taskSummarySchema = z
     seq: z.number().int().nonnegative(),
     kind: taskKindSchema,
     status: taskStatusSchema,
-    /** 1 on the first run; a boot retry increments it (max policy is server-side). */
-    attempt: z.number().int().min(1),
     terminal: z.boolean(),
     next_action: taskNextActionSchema.nullable(),
     group_id: z.string().nullable(),
@@ -106,6 +111,8 @@ export const taskSummarySchema = z
     created_by: z.string().min(1),
     created_at: z.string().min(1),
     finished_at: z.string().nullable(),
+    /** docs/spec.md §6.5: manual pin or an unfinished render draft reference. */
+    pinned: z.boolean(),
   })
   .superRefine((value, ctx) => {
     // The two derived fields must agree with `status`; adapters read them
@@ -152,6 +159,8 @@ export const taskMetricsSchema = z.strictObject({
   ssim: z.number().nullable(),
   psnr: z.number().nullable(),
   reference: z.record(z.string(), z.unknown()),
+  /** Only set when the params carry `target_size_mb` (docs/spec.md §4.5). */
+  target_hit: z.boolean().nullable(),
   measured_at: z.string().nullable(),
 });
 export type TaskMetrics = z.infer<typeof taskMetricsSchema>;
@@ -177,9 +186,19 @@ export const taskDetailSchema = z.strictObject({
       facts: mediaFactsSchema,
     })
     .nullable(),
+  /** Output facts recorded after `done`; null while unprobed or missing. */
+  output_media: z
+    .strictObject({
+      media_id: z.string().min(1),
+      path: z.string().min(1),
+      facts: mediaFactsSchema,
+    })
+    .nullable(),
   params: z.record(z.string(), z.unknown()).nullable(),
   params_hash: z.string().nullable(),
   params_contract: z.number().int().nullable(),
+  /** A render derived from a trial stores that trial's hash here (spec §3.6). */
+  derived_params_hash: z.string().nullable(),
   /** The build that compiled the plan, and the build that last ran it. */
   build: z.strictObject({
     created: taskBuildSchema.nullable(),
@@ -207,3 +226,12 @@ export const taskListDataSchema = z.strictObject({
   tasks: z.array(taskSummarySchema),
 });
 export type TaskListData = z.infer<typeof taskListDataSchema>;
+
+/**
+ * `POST /api/tasks/:id/pin` (docs/spec.md §6.5): the manual pin toggle. A
+ * pinned artifact is never swept by retention; unpin restores normal rules.
+ */
+export const pinRequestSchema = z.strictObject({
+  pinned: z.boolean(),
+});
+export type PinRequest = z.infer<typeof pinRequestSchema>;

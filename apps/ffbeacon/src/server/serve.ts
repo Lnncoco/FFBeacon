@@ -172,7 +172,7 @@ export async function runServe(options: ServeOptions): Promise<number> {
     };
     // A `running` row from a previous process is dead by definition; the temp
     // files it left behind are not trustworthy either (interface.md §4.3).
-    recoverInterruptedTasks(db, { events });
+    await recoverInterruptedTasks(db, { events });
     cleanupTrialTemp(db, dataDir);
     const app = createApp(ctx);
 

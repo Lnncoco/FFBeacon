@@ -6,7 +6,7 @@ import { APP_VERSION, type TaskBuild } from '@ffbeacon/contract';
  * Identity of the running binary. While the program is being edited and the
  * server restarted, an old background job must stay distinguishable from a
  * bug in the current build: every task stores the build that created it and
- * the build that ran it, and each attempt's log starts with the same header.
+ * the build that ran it, and each run's log starts with the same header.
  *
  * `FFBEACON_BUILD_COMMIT` wins for packaged builds; a dev checkout is read
  * from `.git` once at module load. Anything unreadable is simply null.

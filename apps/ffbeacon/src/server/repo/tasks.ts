@@ -20,6 +20,7 @@ import {
   taskMetricsSchema,
   taskPhaseSchema,
   taskStatusSchema,
+  type Warning,
   warningSchema,
 } from '@ffbeacon/contract';
 import { withWriteTx } from '../db';
@@ -43,6 +44,8 @@ export interface TaskRow {
   compile_meta_json: string | null;
   argv_json: string | null;
   derived_from_task_id: string | null;
+  derived_params_hash: string | null;
+  output_media_id: string | null;
   output_bytes: number | null;
   progress: number | null;
   phase: string | null;
@@ -57,8 +60,8 @@ export interface TaskRow {
   confirmed_at: string | null;
   log_path: string | null;
   created_by: string | null;
-  attempt: number;
   run_meta_json: string | null;
+  pinned: number;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -173,7 +176,6 @@ export function toTaskSummary(row: TaskRow): TaskSummary {
     seq: row.seq,
     kind: parseKind(row.kind),
     status,
-    attempt: row.attempt > 0 ? row.attempt : 1,
     ...deriveTaskState(status),
     group_id: row.group_id,
     source_name: nameOf(row.source_path_snapshot),
@@ -188,6 +190,7 @@ export function toTaskSummary(row: TaskRow): TaskSummary {
     created_by: row.created_by?.trim() || 'cli',
     created_at: row.created_at,
     finished_at: row.finished_at,
+    pinned: row.pinned === 1,
   };
 }
 
@@ -195,7 +198,11 @@ export function toTaskSummary(row: TaskRow): TaskSummary {
  * Builds the full `show` shape. Empty values are explicit nulls/empty arrays,
  * never missing keys, so an agent can rely on the shape from day one.
  */
-export function toTaskDetail(row: TaskRow, mediaRow: MediaRow | null): TaskDetail {
+export function toTaskDetail(
+  row: TaskRow,
+  mediaRow: MediaRow | null,
+  outputMediaRow: MediaRow | null = null,
+): TaskDetail {
   const facts = mediaFactsOf(mediaRow);
   const media =
     mediaRow && facts
@@ -206,12 +213,23 @@ export function toTaskDetail(row: TaskRow, mediaRow: MediaRow | null): TaskDetai
           facts,
         }
       : null;
+  const outputFacts = mediaFactsOf(outputMediaRow);
+  const outputMedia =
+    outputMediaRow && outputFacts
+      ? {
+          media_id: outputMediaRow.id,
+          path: outputMediaRow.path,
+          facts: outputFacts,
+        }
+      : null;
   return {
     summary: toTaskSummary(row),
     media,
+    output_media: outputMedia,
     params: parseJsonObject(row.params_json),
     params_hash: row.params_hash,
     params_contract: row.params_contract,
+    derived_params_hash: row.derived_params_hash,
     build: {
       created: parseBuild(row.compile_meta_json),
       runner: parseBuild(row.run_meta_json),
@@ -455,11 +473,11 @@ export function listTaskArtifactRows(db: Database): TaskArtifactRow[] {
     .query<TaskArtifactRow, []>(
       `SELECT t.id, t.seq, t.kind, t.status, t.group_id, t.output_path, t.created_at,
               t.finished_at,
-              EXISTS (
+              (EXISTS (
                 SELECT 1 FROM tasks r
                 WHERE r.derived_from_task_id = t.id
                   AND r.status IN ('draft', 'queued', 'running')
-              ) AS pinned
+              ) OR t.pinned = 1) AS pinned
        FROM tasks t
        ORDER BY t.seq ASC, t.id ASC`,
     )
@@ -495,14 +513,23 @@ export interface ReuseQuery {
   params_contract: number;
   ffmpeg_version: string | null;
   capability_digest: string | null;
+  /** True when the caller requested SSIM/PSNR (docs/spec.md §3.8). */
+  metrics: boolean;
   measure_ctx: ReuseMeasureContext;
+  /**
+   * Suggest generation (plan.md M3 #2): set only for `trial --auto` requests,
+   * where a candidate must come from the same suggestion algorithm version.
+   * Null for explicit params, so the component does not participate — the same
+   * pattern as `measure_ctx` for metrics.
+   */
+  auto_version: number | null;
 }
 
 /**
- * Dedupe key (interface.md §3): fingerprint + params_hash + params_contract +
- * ffmpeg build + capability digest + measure_ctx, and only rows that are `done`
- * with a finite SSIM or PSNR. A row whose measurement failed has null metrics
- * and is never offered as a reuse.
+ * Dedupe key (docs/spec.md §3.8): fingerprint + params_hash + params_contract +
+ * ffmpeg build + capability digest, and only rows whose metric shape matches
+ * the request. `measure_ctx` only participates when metrics were requested;
+ * a measured row is never reused for a plain request and vice versa.
  */
 export function findReusableTrial(db: Database, query: ReuseQuery): TaskRow | null {
   const candidates = db
@@ -514,26 +541,34 @@ export function findReusableTrial(db: Database, query: ReuseQuery): TaskRow | nu
          AND t.params_hash = ?
          AND t.params_contract = ?
          AND m.fingerprint_sha256 = ?
-         AND t.metrics_json IS NOT NULL
        ORDER BY t.seq DESC
        LIMIT 25`,
     )
     .all(query.params_hash, query.params_contract, query.fingerprint);
   for (const row of candidates) {
     const metrics = parseJsonObject(row.metrics_json);
-    const measured = metrics && (hasMeasured(metrics.ssim) || hasMeasured(metrics.psnr));
-    if (!measured) {
+    const measured = Boolean(metrics && (hasMeasured(metrics.ssim) || hasMeasured(metrics.psnr)));
+    if (query.metrics !== measured) {
       continue;
     }
-    const reference = objectValue(metrics.reference);
-    if (!sameMeasureContext(reference?.measure_ctx, query.measure_ctx)) {
-      continue;
+    if (query.metrics) {
+      const reference = metrics ? objectValue(metrics.reference) : null;
+      if (!sameMeasureContext(reference?.measure_ctx, query.measure_ctx)) {
+        continue;
+      }
     }
     const meta = parseJsonObject(row.compile_meta_json);
     const ffmpegVersion = typeof meta?.ffmpeg_version === 'string' ? meta.ffmpeg_version : null;
     const digest = typeof meta?.capability_digest === 'string' ? meta.capability_digest : null;
     if (ffmpegVersion !== query.ffmpeg_version || digest !== query.capability_digest) {
       continue;
+    }
+    if (query.auto_version !== null) {
+      const suggestVersion =
+        typeof meta?.suggest_version === 'number' ? meta.suggest_version : null;
+      if (suggestVersion !== query.auto_version) {
+        continue;
+      }
     }
     return row;
   }
@@ -596,6 +631,8 @@ export interface RenderTaskInsert {
   argv_json: string;
   warnings_json: string;
   derived_from_task_id: string | null;
+  /** The source trial's hash when the draft was created `--from-trial`. */
+  derived_params_hash: string | null;
   log_path: string;
   created_by: string;
   created_at: string;
@@ -607,8 +644,9 @@ export function insertRenderTask(db: Database, seq: number, value: RenderTaskIns
     `INSERT INTO tasks (
        id, seq, kind, status, group_id, media_id, source_path_snapshot, output_path,
        overwrite, params_json, params_hash, params_contract, compile_meta_json,
-       argv_json, warnings_json, derived_from_task_id, log_path, created_by, created_at
-     ) VALUES (?, ?, 'render', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       argv_json, warnings_json, derived_from_task_id, derived_params_hash,
+       log_path, created_by, created_at
+     ) VALUES (?, ?, 'render', 'draft', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       value.id,
       seq,
@@ -624,6 +662,7 @@ export function insertRenderTask(db: Database, seq: number, value: RenderTaskIns
       value.argv_json,
       value.warnings_json,
       value.derived_from_task_id,
+      value.derived_params_hash,
       value.log_path,
       value.created_by,
       value.created_at,
@@ -719,6 +758,66 @@ export function markTaskRunning(
         )
         .run(seq, runMetaJson, nowIso, id).changes,
   );
+}
+
+/** Records the spawned encoder pid so boot recovery can reap an orphan tree. */
+export function setTaskChildPid(db: Database, id: string, childPid: number): void {
+  const row = db
+    .query<{ run_meta_json: string | null }, [string]>(
+      'SELECT run_meta_json FROM tasks WHERE id = ?',
+    )
+    .get(id);
+  if (!row) {
+    return;
+  }
+  const meta = parseJsonObject(row.run_meta_json) ?? {};
+  meta.child_pid = childPid;
+  db.run("UPDATE tasks SET run_meta_json = ? WHERE id = ? AND status = 'running'", [
+    JSON.stringify(meta),
+    id,
+  ]);
+}
+
+/** Appends one warning; recovery uses it when an orphan process survives. */
+export function appendTaskWarning(db: Database, id: string, warning: Warning): void {
+  const row = db
+    .query<{ warnings_json: string | null }, [string]>(
+      'SELECT warnings_json FROM tasks WHERE id = ?',
+    )
+    .get(id);
+  if (!row) {
+    return;
+  }
+  const current = parseWarnings(row.warnings_json);
+  if (current.some((item) => item.code === warning.code)) {
+    return;
+  }
+  db.run('UPDATE tasks SET warnings_json = ? WHERE id = ?', [
+    JSON.stringify([...current, warning]),
+    id,
+  ]);
+}
+
+/**
+ * Manual pin toggle (docs/spec.md §6.5). Returns the fresh row, or null when
+ * the task vanished; a seq is allocated so SSE listeners see the change.
+ */
+export function setTaskPinned(db: Database, id: string, pinned: boolean): TaskRow | null {
+  return casWrite(
+    db,
+    id,
+    (seq) =>
+      db
+        .query<{ changes: number }, [number, number, string]>(
+          'UPDATE tasks SET seq = ?, pinned = ? WHERE id = ?',
+        )
+        .run(seq, pinned ? 1 : 0, id).changes,
+  );
+}
+
+/** Backfills `output_media_id` after the finished output was probed. */
+export function setTaskOutputMedia(db: Database, id: string, mediaId: string | null): void {
+  db.run('UPDATE tasks SET output_media_id = ? WHERE id = ?', [mediaId, id]);
 }
 
 export interface ProgressWrite {
@@ -827,33 +926,6 @@ export function cancelTaskRow(db: Database, id: string, nowIso: string): TaskRow
          WHERE id = ? AND status IN ('draft', 'queued', 'running')`,
         )
         .run(seq, nowIso, id).changes,
-  );
-}
-
-/**
- * running -> queued for a boot retry. The partial output is not touched here:
- * the next attempt overwrites it, and a trial partial is swept by retention.
- * `warnings_json` keeps the reason the first attempt ended, so the retry does
- * not erase the evidence that the server restarted.
- */
-export function requeueInterruptedTask(
-  db: Database,
-  id: string,
-  value: { nowIso: string; maxAttempts: number; warningsJson: string },
-): TaskRow | null {
-  return casWrite(
-    db,
-    id,
-    (seq) =>
-      db
-        .query<{ changes: number }, [number, string, string, number]>(
-          `UPDATE tasks SET
-           seq = ?, status = 'queued', progress = NULL, phase = NULL, speed = NULL,
-           eta_seconds = NULL, error_code = NULL, error_json = NULL, finished_at = NULL,
-           warnings_json = ?, attempt = attempt + 1
-         WHERE id = ? AND status = 'running' AND attempt < ?`,
-        )
-        .run(seq, value.warningsJson, id, value.maxAttempts).changes,
   );
 }
 

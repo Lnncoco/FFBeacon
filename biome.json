@@ -5,7 +5,7 @@
       "**",
       "!**/node_modules",
       "!**/dist",
-      "!apps/ffbeacon/web",
+      "!apps/ffbeacon/embed",
       "!**/*.sqlite",
       "!**/bun.lock"
     ]

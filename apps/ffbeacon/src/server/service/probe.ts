@@ -70,7 +70,7 @@ export interface ProbeInput {
 export async function probeMedia(
   db: Database,
   input: ProbeInput,
-  options: { ffprobePath: string | null },
+  options: { ffprobePath: string | null; kind?: 'source' | 'output' },
   io: ProbeIo = defaultProbeIo,
 ): Promise<ProbeData> {
   const requested = input.path.trim();
@@ -200,6 +200,7 @@ export async function probeMedia(
       facts,
       probed_at: nowIso,
       created_at: sameSource ? existing.created_at : nowIso,
+      kind: options.kind ?? 'source',
     };
     if (sameSource) {
       updateMedia(db, seq, value);

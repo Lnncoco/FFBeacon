@@ -13,18 +13,18 @@
 
 `probe` 归一化后的源特征决定初始参数；用户显式传入的参数优先。
 
-| 源特征                     | 判定                                   | 默认处理                                             |
-| -------------------------- | -------------------------------------- | ---------------------------------------------------- |
-| 旋转 90°/270°              | side data `rotate` 或 display matrix   | 目标宽高交换；依赖 ffmpeg 5+ 默认 autorotate         |
-| VFR                        | `r_frame_rate != avg_frame_rate` 显著  | 保原时长，输出恒定帧率并记 `vfr_converted`           |
-| SAR ≠ 1                     | `sample_aspect_ratio` 非 `1:1`          | 按显示宽高缩放；奇数修正见 §3                        |
-| 奇数宽高                   | 目标宽或高为奇数                       | `trunc(w*sar/2)*2` 修正并记 `dimensions_adjusted`     |
-| HDR（PQ / HLG）            | `color_transfer` ∈ {smpte2084, arib-std-b67} | `tonemap: auto` 默认转 SDR，见 §4              |
-| 10-bit（p010 / yuv420p10le）| `pix_fmt` 位深 ≥ 10                   | 默认输出 8-bit `yuv420p`；显式 `pixel_format` 才保留 10-bit（h264 不支持） |
-| 多音轨                     | `audio` 流 > 1                         | 默认首轨并重编码为容器默认音频；当前没有"全带"参数   |
-| 字幕轨                     | `subtitle` 流存在                      | 默认 `subtitles: none`；`copy` 需容器支持             |
-| 章节                       | `chapters` 非空                        | 默认保留（`-map_chapters 0`）                         |
-| 超长（> 4 小时）           | `duration`                              | 建议先 `trim`；不自动分段                            |
+| 源特征                       | 判定                                         | 默认处理                                                                   |
+| ---------------------------- | -------------------------------------------- | -------------------------------------------------------------------------- |
+| 旋转 90°/270°                | side data `rotate` 或 display matrix         | 目标宽高交换；依赖 ffmpeg 5+ 默认 autorotate                               |
+| VFR                          | `r_frame_rate != avg_frame_rate` 显著        | 保原时长，输出恒定帧率并记 `vfr_converted`                                 |
+| SAR ≠ 1                      | `sample_aspect_ratio` 非 `1:1`               | 按显示宽高缩放；奇数修正见 §3                                              |
+| 奇数宽高                     | 目标宽或高为奇数                             | `trunc(w*sar/2)*2` 修正并记 `dimensions_adjusted`                          |
+| HDR（PQ / HLG）              | `color_transfer` ∈ {smpte2084, arib-std-b67} | `tonemap: auto` 默认转 SDR，见 §4                                          |
+| 10-bit（p010 / yuv420p10le） | `pix_fmt` 位深 ≥ 10                          | 默认输出 8-bit `yuv420p`；显式 `pixel_format` 才保留 10-bit（h264 不支持） |
+| 多音轨                       | `audio` 流 > 1                               | 默认首轨并重编码为容器默认音频；当前没有"全带"参数                         |
+| 字幕轨                       | `subtitle` 流存在                            | 默认 `subtitles: none`；`copy` 需容器支持                                  |
+| 章节                         | `chapters` 非空                              | 默认保留（`-map_chapters 0`）                                              |
+| 超长（> 4 小时）             | `duration`                                   | 建议先 `trim`；不自动分段                                                  |
 
 源探测失败不进入编译，返回 `input_unreadable` 或 `input_incomplete`。字段命名见 [`spec.md`](spec.md) §3.1。
 
@@ -64,12 +64,12 @@ HDR 源满足任一：
 
 `tonemap` 取值决定行为：
 
-| 值      | 行为                                                       |
-| ------- | ---------------------------------------------------------- |
-| `auto`  | HDR 源 → 执行 §4.3 链；SDR 源 → 无操作（默认）             |
-| `none`  | 不转色调，保留 HDR 元数据；记 `hdr_tonemap_disabled`       |
-| `bt2390`| 用 BT.2390 曲线                                            |
-| `hable` | 用 Hable 曲线                                              |
+| 值       | 行为                                                 |
+| -------- | ---------------------------------------------------- |
+| `auto`   | HDR 源 → 执行 §4.3 链；SDR 源 → 无操作（默认）       |
+| `none`   | 不转色调，保留 HDR 元数据；记 `hdr_tonemap_disabled` |
+| `bt2390` | 用 BT.2390 曲线                                      |
+| `hable`  | 用 Hable 曲线                                        |
 
 ### 4.3 默认链（zscale）
 
@@ -98,22 +98,22 @@ format=yuv420p
 
 ### 5.1 软件编码器
 
-| 编码器     | `codec` | 质量参数              | 常用范围 | 速度参数                     | 10-bit            |
-| ---------- | ------- | --------------------- | -------- | ---------------------------- | ----------------- |
-| libx264    | `h264`  | `-crf`                | 0–51     | `-preset ultrafast…veryslow` | 构建支持时 yuv420p10le |
-| libx265    | `hevc`  | `-crf`                | 0–51     | 同上 + `-x265-params`        | yuv420p10le       |
-| libsvtav1  | `av1`   | `-crf`                | 0–63     | `-preset 0–13`               | yuv420p10le       |
-| libvpx-vp9 | `vp9`   | `-crf` + `-b:v 0`     | 0–63     | `-deadline good -cpu-used 0–8` | yuv420p10le     |
+| 编码器     | `codec` | 质量参数          | 常用范围 | 速度参数                       | 10-bit                 |
+| ---------- | ------- | ----------------- | -------- | ------------------------------ | ---------------------- |
+| libx264    | `h264`  | `-crf`            | 0–51     | `-preset ultrafast…veryslow`   | 构建支持时 yuv420p10le |
+| libx265    | `hevc`  | `-crf`            | 0–51     | 同上 + `-x265-params`          | yuv420p10le            |
+| libsvtav1  | `av1`   | `-crf`            | 0–63     | `-preset 0–13`                 | yuv420p10le            |
+| libvpx-vp9 | `vp9`   | `-crf` + `-b:v 0` | 0–63     | `-deadline good -cpu-used 0–8` | yuv420p10le            |
 
 默认质量（`quality` 档）：x264 CRF 23，x265 CRF 28，SVT-AV1 CRF 35，VP9 CRF 32。数值只作起点，`suggest` 的档位在此基础上加减。
 
 ### 5.2 硬件编码器
 
-| 家族 | `codec`        | 质量参数                          | 速度参数            | 备注                          |
-| ---- | -------------- | --------------------------------- | ------------------- | ----------------------------- |
-| NVENC| `h264` `hevc` `av1` | `-rc vbr -cq <n>`            | `-preset p1…p7`     | AV1 需 RTX 40 系；10-bit 仅 hevc/av1 |
-| QSV  | `h264` `hevc` `av1` | `-global_quality <n>`        | `-preset veryfast…veryslow` | 依赖驱动与 iGPU        |
-| AMF  | `h264` `hevc` `av1` | `-rc cqp -qp_i <n> -qp_p <n>`| `-quality speed…quality` | Windows / AMD GPU        |
+| 家族  | `codec`             | 质量参数                      | 速度参数                    | 备注                                 |
+| ----- | ------------------- | ----------------------------- | --------------------------- | ------------------------------------ |
+| NVENC | `h264` `hevc` `av1` | `-rc vbr -cq <n>`             | `-preset p1…p7`             | AV1 需 RTX 40 系；10-bit 仅 hevc/av1 |
+| QSV   | `h264` `hevc` `av1` | `-global_quality <n>`         | `-preset veryfast…veryslow` | 依赖驱动与 iGPU                      |
+| AMF   | `h264` `hevc` `av1` | `-rc cqp -qp_i <n> -qp_p <n>` | `-quality speed…quality`    | Windows / AMD GPU                    |
 
 硬件编码器的参数名与取值范围**以 `-h encoder=<name>` 的实际输出为准**；`doctor` 解析后生成可用参数表，编译器只使用表中存在的键。静态表只用于选择默认值。
 
@@ -121,35 +121,35 @@ format=yuv420p
 
 用户侧五档，映射到各编码器：
 
-| 用户档    | x264      | x265     | SVT-AV1 | VP9 `-cpu-used` | NVENC | QSV      | AMF      |
-| --------- | --------- | -------- | ------- | --------------- | ----- | -------- | -------- |
-| `fastest` | ultrafast | ultrafast| 12      | 8               | p1    | veryfast | speed    |
-| `fast`    | veryfast  | fast     | 10      | 6               | p3    | fast     | speed    |
-| `medium`  | medium    | medium   | 8       | 4               | p4    | medium   | balanced |
-| `slow`    | slow      | slow     | 6       | 2               | p6    | slow     | quality  |
-| `slowest` | veryslow  | veryslow | 4       | 0               | p7    | veryslow | quality  |
+| 用户档    | x264      | x265      | SVT-AV1 | VP9 `-cpu-used` | NVENC | QSV      | AMF      |
+| --------- | --------- | --------- | ------- | --------------- | ----- | -------- | -------- |
+| `fastest` | ultrafast | ultrafast | 12      | 8               | p1    | veryfast | speed    |
+| `fast`    | veryfast  | fast      | 10      | 6               | p3    | fast     | speed    |
+| `medium`  | medium    | medium    | 8       | 4               | p4    | medium   | balanced |
+| `slow`    | slow      | slow      | 6       | 2               | p6    | slow     | quality  |
+| `slowest` | veryslow  | veryslow  | 4       | 0               | p7    | veryslow | quality  |
 
 VP9 另按档设 `-deadline`：`fastest` 用 `realtime`，`slowest` 用 `best`，其余 `good`。
 
 ### 5.4 容器兼容
 
-| 容器   | h264 | hevc | av1 | vp9 | 音频默认        | 字幕 |
-| ------ | ---- | ---- | --- | --- | --------------- | ---- |
-| `mp4`  | ✅   | ✅   | ✅  | ❌  | aac             | none |
-| `mkv`  | ✅   | ✅   | ✅  | ✅  | copy/aac/opus   | copy |
-| `webm` | ❌   | ❌   | ✅  | ✅  | opus            | none |
+| 容器   | h264 | hevc | av1 | vp9 | 音频默认      | 字幕 |
+| ------ | ---- | ---- | --- | --- | ------------- | ---- |
+| `mp4`  | ✅   | ✅   | ✅  | ❌  | aac           | none |
+| `mkv`  | ✅   | ✅   | ✅  | ✅  | copy/aac/opus | copy |
+| `webm` | ❌   | ❌   | ✅  | ✅  | opus          | none |
 
 不兼容组合在编译期返回 `container_incompatible`，不靠 ffmpeg 运行时报错。`faststart` 仅 `mp4` 生效。
 
 ### 5.5 像素格式
 
-| 条件                       | `-pix_fmt`        |
-| -------------------------- | ----------------- |
-| SDR 8-bit，默认            | `yuv420p`         |
-| SDR 10-bit                 | `yuv420p10le`     |
-| HDR 源 + `tonemap: none`   | `yuv420p10le`（+ HDR 元数据透传） |
-| 源为 4:2:2 / 4:4:4         | 默认降 4:2:0；显式 `pix_fmt` 才保留 |
-| 编码器不支持目标格式       | 降级并记 `bit_depth_reduced` |
+| 条件                     | `-pix_fmt`                          |
+| ------------------------ | ----------------------------------- |
+| SDR 8-bit，默认          | `yuv420p`                           |
+| SDR 10-bit               | `yuv420p10le`                       |
+| HDR 源 + `tonemap: none` | `yuv420p10le`（+ HDR 元数据透传）   |
+| 源为 4:2:2 / 4:4:4       | 默认降 4:2:0；显式 `pix_fmt` 才保留 |
+| 编码器不支持目标格式     | 降级并记 `bit_depth_reduced`        |
 
 ## 6. 目标体积（两遍）
 
@@ -209,16 +209,16 @@ ffmpeg -y -i in.mp4 -c:v libx264 -b:v <kbps>k -pass 2 -c:a aac -b:a <kbps>k out.
 
 规则按 stderr 尾部匹配，命中即写 `Diagnostic.code`；未命中落 `ffmpeg_failed` 并保留尾部。
 
-| stderr 特征（不区分大小写）                    | code                    | hint 方向                     |
-| ---------------------------------------------- | ----------------------- | ----------------------------- |
-| `No space left on device`                      | `disk_full`             | 清理磁盘或换输出目录          |
-| `Permission denied`                            | `output_not_writable`   | 检查输出目录权限              |
-| `Unknown encoder` / `Encoder not found`        | `encoder_missing`       | 运行 doctor，换编码器         |
-| `Could not find tag for codec` / `not currently supported in container` | `container_incompatible` | 换容器或编码器 |
-| `No such filter` / `Filter not found`          | `filter_missing`        | 换 ffmpeg 构建或关闭 tonemap  |
-| `Invalid data found when processing input`     | `input_incomplete`      | 检查源文件是否完整            |
-| `Error while opening encoder`                  | `encoder_missing`       | 参数组合或驱动问题            |
-| `Conversion failed!`（无更具体行）             | `ffmpeg_failed`         | 看日志尾部                    |
+| stderr 特征（不区分大小写）                                             | code                     | hint 方向                    |
+| ----------------------------------------------------------------------- | ------------------------ | ---------------------------- |
+| `No space left on device`                                               | `disk_full`              | 清理磁盘或换输出目录         |
+| `Permission denied`                                                     | `output_not_writable`    | 检查输出目录权限             |
+| `Unknown encoder` / `Encoder not found`                                 | `encoder_missing`        | 运行 doctor，换编码器        |
+| `Could not find tag for codec` / `not currently supported in container` | `container_incompatible` | 换容器或编码器               |
+| `No such filter` / `Filter not found`                                   | `filter_missing`         | 换 ffmpeg 构建或关闭 tonemap |
+| `Invalid data found when processing input`                              | `input_incomplete`       | 检查源文件是否完整           |
+| `Error while opening encoder`                                           | `encoder_missing`        | 参数组合或驱动问题           |
+| `Conversion failed!`（无更具体行）                                      | `ffmpeg_failed`          | 看日志尾部                   |
 
 - 规则表可单测；每条规则有固定样本。
 - `Diagnostic` 不回显调用方传入的路径与编码器名，只给类型化提示。
@@ -243,14 +243,14 @@ ffmpeg -i out.mp4 -i src.mp4 -lavfi \
 
 ## 10. 能力快照与 doctor
 
-| 命令                                   | 解析目标                                   |
-| -------------------------------------- | ------------------------------------------ |
-| `ffmpeg -hide_banner -version`         | 版本、构建配置（是否含 x264/x265/vmaf）    |
-| `ffmpeg -hide_banner -encoders`        | 编码器清单                                 |
-| `ffmpeg -hide_banner -filters`         | `zscale`、`tonemap`、`ssim`、`psnr` 等     |
-| `ffmpeg -hide_banner -hwaccels`        | 硬件加速后端                               |
-| `ffmpeg -hide_banner -h encoder=<name>`| 该编码器可用选项与取值                     |
-| 单帧试编                               | 硬件编码器真实可用性                       |
+| 命令                                    | 解析目标                                |
+| --------------------------------------- | --------------------------------------- |
+| `ffmpeg -hide_banner -version`          | 版本、构建配置（是否含 x264/x265/vmaf） |
+| `ffmpeg -hide_banner -encoders`         | 编码器清单                              |
+| `ffmpeg -hide_banner -filters`          | `zscale`、`tonemap`、`ssim`、`psnr` 等  |
+| `ffmpeg -hide_banner -hwaccels`         | 硬件加速后端                            |
+| `ffmpeg -hide_banner -h encoder=<name>` | 该编码器可用选项与取值                  |
+| 单帧试编                                | 硬件编码器真实可用性                    |
 
 单帧试编：
 
@@ -274,14 +274,14 @@ ffmpeg -ss <t> -i src -frames:v 1 -vf "scale=320:-2" -q:v 3 -f image2 out.jpg
 
 ## 12. 来源与致谢
 
-| 来源                     | 借鉴内容                                             | 许可        |
-| ------------------------ | ---------------------------------------------------- | ----------- |
-| `kajisho5/ffmpeg-skill`  | probe / doctor / metrics 的语义、稳定错误码思路      | MIT         |
-| `ffmpeg-quality-metrics` | 跨分辨率比对、逐帧与池化统计语义                     | MIT         |
-| `VERT-sh/VERT`           | 奇数尺寸修正方式                                     | GPL（仅思路）|
-| `codeforreal1/compressO` | 硬件编码器单帧验证、目标体积多轮择优                 | MIT         |
-| `mifi/lossless-cut`      | `-progress` 解析容错、进程终止顺序                   | GPL（仅思路）|
-| FFmpeg 文档              | 滤镜与编码器参数                                     | LGPL/GPL    |
+| 来源                     | 借鉴内容                                        | 许可          |
+| ------------------------ | ----------------------------------------------- | ------------- |
+| `kajisho5/ffmpeg-skill`  | probe / doctor / metrics 的语义、稳定错误码思路 | MIT           |
+| `ffmpeg-quality-metrics` | 跨分辨率比对、逐帧与池化统计语义                | MIT           |
+| `VERT-sh/VERT`           | 奇数尺寸修正方式                                | GPL（仅思路） |
+| `codeforreal1/compressO` | 硬件编码器单帧验证、目标体积多轮择优            | MIT           |
+| `mifi/lossless-cut`      | `-progress` 解析容错、进程终止顺序              | GPL（仅思路） |
+| FFmpeg 文档              | 滤镜与编码器参数                                | LGPL/GPL      |
 
 只借鉴设计与语义，不复制代码；署名以上表为准。
 

@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DoctorData } from '@ffbeacon/contract';
-import { taskDetailSchema, trialPreviewDataSchema, trialResponseSchema } from '@ffbeacon/contract';
+import {
+  PARAMS_CONTRACT,
+  SUGGEST_VERSION,
+  taskDetailSchema,
+  trialPreviewDataSchema,
+  trialResponseSchema,
+} from '@ffbeacon/contract';
 import { doctorCacheKey, doctorCachePath } from '../src/server/service/doctor';
 import type { ProbeIo } from '../src/server/service/probe';
 import {
@@ -175,14 +181,13 @@ describe('POST /api/trial', () => {
     expect(detail.argv).toContain('+faststart');
     expect(detail.output_path).toContain(join('tmp', 'trials'));
     expect(detail.params_hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(detail.params_contract).toBe(1);
+    expect(detail.params_contract).toBe(PARAMS_CONTRACT);
     expect(detail.params).toMatchObject({
       video: { codec: 'h264', quality: 23, bitrate: null },
       container: 'mp4',
     });
     expect(detail.compiled?.encoder).toBe('libx264');
     expect(detail.compiled?.quality_value).toBe(23);
-    expect(detail.summary.attempt).toBe(1);
     expect(detail.build.created?.version).toBe('0.2.0');
     expect(detail.build.created?.commit).toBe('test-commit');
     expect(detail.build.created?.boot_id).toBe('boot-api-test');
@@ -273,31 +278,35 @@ describe('POST /api/trial', () => {
       ).data,
     );
     const firstId = first.tasks[0]!.id;
-    const metricsFor = (chain: string): string =>
+    const metricsFor = (chain: string, measured: boolean): string =>
       JSON.stringify({
         output_bytes: 1234,
         bitrate_kbps: 5,
-        ssim: 0.98,
-        psnr: 40,
-        reference: {
-          measure_ctx: {
-            version: 1,
-            sample_ranges: [{ start_ms: 0, end_ms: null }],
-            reference_chain: chain,
-          },
-        },
-        measured_at: '2026-11-23T00:00:00.000Z',
+        ssim: measured ? 0.98 : null,
+        psnr: measured ? 40 : null,
+        reference: measured
+          ? {
+              measure_ctx: {
+                version: 1,
+                sample_ranges: [{ start_ms: 0, end_ms: null }],
+                reference_chain: chain,
+              },
+            }
+          : {},
+        target_hit: null,
+        measured_at: measured ? '2026-11-23T00:00:00.000Z' : null,
       });
     harness.ctx.db.run(
       "UPDATE tasks SET status = 'done', output_bytes = 1234, metrics_json = ? WHERE id = ?",
-      [metricsFor('format=yuv420p'), firstId],
+      [metricsFor('format=yuv420p', false), firstId],
     );
 
     const detail = await detailOf(harness, firstId);
     expect(detail.summary.status).toBe('done');
-    expect(detail.summary.ssim).toBe(0.98);
-    expect(detail.metrics?.psnr).toBe(40);
+    expect(detail.summary.ssim).toBeNull();
+    expect(detail.metrics?.psnr).toBeNull();
 
+    // A plain request reuses the plain done row.
     const reused = trialResponseSchema.parse(
       (
         await readEnvelope(
@@ -308,9 +317,9 @@ describe('POST /api/trial', () => {
     expect(reused.tasks).toEqual([{ id: firstId, status: 'done', reused_from: firstId }]);
     expect(countTasks(harness)).toBe(1);
 
-    // Same hash and fingerprint, different reference chain: not a reuse.
+    // A measured row is never reused for a plain request (docs/spec.md §3.8).
     harness.ctx.db.run('UPDATE tasks SET metrics_json = ? WHERE id = ?', [
-      metricsFor('fps=30,format=yuv420p'),
+      metricsFor('format=yuv420p', true),
       firstId,
     ]);
     const fresh = trialResponseSchema.parse(
@@ -324,11 +333,44 @@ describe('POST /api/trial', () => {
     expect(fresh.tasks[0]?.status).toBe('queued');
     expect(countTasks(harness)).toBe(2);
 
-    // Same metrics, but the stored capability digest differs from this probe: not a reuse.
+    // A measured request reuses the measured row with the same reference chain.
+    const measured = trialResponseSchema.parse(
+      (
+        await readEnvelope(
+          await postTrial(harness, {
+            media_id: media.id,
+            params: {},
+            dedupe: true,
+            metrics: true,
+          }),
+        )
+      ).data,
+    );
+    expect(measured.tasks).toEqual([{ id: firstId, status: 'done', reused_from: firstId }]);
+    expect(countTasks(harness)).toBe(2);
+
+    // Same hash and fingerprint, different reference chain: not a reuse.
     harness.ctx.db.run('UPDATE tasks SET metrics_json = ? WHERE id = ?', [
-      metricsFor('format=yuv420p'),
+      metricsFor('fps=30,format=yuv420p', true),
       firstId,
     ]);
+    const otherChain = trialResponseSchema.parse(
+      (
+        await readEnvelope(
+          await postTrial(harness, {
+            media_id: media.id,
+            params: {},
+            dedupe: true,
+            metrics: true,
+          }),
+        )
+      ).data,
+    );
+    expect(otherChain.tasks[0]?.reused_from).toBeNull();
+    expect(otherChain.tasks[0]?.status).toBe('queued');
+    expect(countTasks(harness)).toBe(3);
+
+    // Same metrics, but the stored capability digest differs from this probe: not a reuse.
     harness.ctx.db.run('UPDATE tasks SET compile_meta_json = ? WHERE id = ?', [
       JSON.stringify({ capability_digest: 'c'.repeat(64) }),
       firstId,
@@ -336,12 +378,17 @@ describe('POST /api/trial', () => {
     const otherDigest = trialResponseSchema.parse(
       (
         await readEnvelope(
-          await postTrial(harness, { media_id: media.id, params: {}, dedupe: true }),
+          await postTrial(harness, {
+            media_id: media.id,
+            params: {},
+            dedupe: true,
+            metrics: true,
+          }),
         )
       ).data,
     );
     expect(otherDigest.tasks[0]?.reused_from).toBeNull();
-    expect(countTasks(harness)).toBe(3);
+    expect(countTasks(harness)).toBe(4);
   });
 
   test('a batch shares one group and survives an unrelated invalid request', async () => {
@@ -581,5 +628,135 @@ describe('POST /api/trial/preview', () => {
 
     const missing = await postPreview(harness, { media_id: 'm_missing', params: {} });
     expect(missing.status).toBe(404);
+  });
+});
+
+describe('trial --auto', () => {
+  function metaOf(harness: Harness, id: string): Record<string, unknown> {
+    const row = harness.ctx.db
+      .query<{ compile_meta_json: string }, [string]>(
+        'SELECT compile_meta_json FROM tasks WHERE id = ?',
+      )
+      .get(id);
+    return JSON.parse(row?.compile_meta_json ?? '{}') as Record<string, unknown>;
+  }
+
+  test('auto creates one queued trial per suggest tier', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const response = await postTrial(harness, { media_id: media.id, auto: true });
+    expect(response.status).toBe(201);
+    const data = trialResponseSchema.parse((await readEnvelope(response)).data);
+    expect(data.tasks).toHaveLength(3);
+    expect(data.tasks.every((task) => task.status === 'queued')).toBe(true);
+    expect(new Set(data.tasks.map((task) => task.id)).size).toBe(3);
+
+    // The tiers share one group and are ordered quality -> balanced -> small.
+    const details = [];
+    for (const task of data.tasks) {
+      details.push(await detailOf(harness, task.id));
+    }
+    const qualities = details.map((detail) => {
+      const params = detail.params as { video: { quality: number | null } } | null;
+      return params?.video.quality ?? null;
+    });
+    expect(qualities).toEqual([18, 23, 28]);
+    expect(new Set(details.map((detail) => detail.summary.group_id)).size).toBe(1);
+    for (const task of data.tasks) {
+      expect(metaOf(harness, task.id).suggest_version).toBe(SUGGEST_VERSION);
+    }
+  });
+
+  test('auto cannot be combined with params or a preset', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const withParams = await postTrial(harness, { media_id: media.id, auto: true, params: {} });
+    expect(withParams.status).toBe(400);
+    const envelope = await readEnvelope(withParams);
+    expect(envelope.error?.code).toBe('parameter_invalid');
+
+    const withPreset = await postTrial(harness, {
+      media_id: media.id,
+      auto: true,
+      preset: 'web-1080p',
+    });
+    expect(withPreset.status).toBe(400);
+    expect((await readEnvelope(withPreset)).error?.code).toBe('parameter_invalid');
+  });
+
+  test('a same-generation auto request dedupes; plain rows never satisfy auto', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const first = trialResponseSchema.parse(
+      (await readEnvelope(await postTrial(harness, { media_id: media.id, auto: true }))).data,
+    );
+    harness.ctx.db.run("UPDATE tasks SET status = 'done' WHERE group_id = ?", [first.group_id]);
+
+    // Same suggestion version and params: every tier is reused.
+    const second = trialResponseSchema.parse(
+      (await readEnvelope(await postTrial(harness, { media_id: media.id, auto: true }))).data,
+    );
+    expect(second.tasks.map((task) => task.reused_from)).toEqual(
+      first.tasks.map((task) => task.id),
+    );
+    expect(countTasks(harness)).toBe(3);
+
+    // A plain request may still reuse an auto row with identical params: the
+    // auto-version component only participates for auto requests (plan.md M3 #2).
+    const balanced = second.tasks[1]!.id;
+    const plain = trialResponseSchema.parse(
+      (await readEnvelope(await postTrial(harness, { media_id: media.id, params: {} }))).data,
+    );
+    expect(plain.tasks[0]?.reused_from).toBe(balanced);
+    expect(countTasks(harness)).toBe(3);
+  });
+
+  test('auto rows ignore plain done rows: the suggest version differs', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    // A plain done trial with default params (quality 23) exists.
+    const plain = trialResponseSchema.parse(
+      (await readEnvelope(await postTrial(harness, { media_id: media.id, params: {} }))).data,
+    );
+    harness.ctx.db.run("UPDATE tasks SET status = 'done' WHERE id = ?", [plain.tasks[0]!.id]);
+
+    const auto = trialResponseSchema.parse(
+      (await readEnvelope(await postTrial(harness, { media_id: media.id, auto: true }))).data,
+    );
+    // The plain row has no suggest_version, so the balanced tier (quality 23,
+    // same params_hash) is not reused — auto queues all three tiers fresh.
+    expect(auto.tasks.every((task) => task.reused_from === null)).toBe(true);
+    expect(auto.tasks.every((task) => task.status === 'queued')).toBe(true);
+    expect(countTasks(harness)).toBe(4);
+  });
+
+  test('preview with auto compiles the same three tiers without writing rows', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const response = await postPreview(harness, { media_id: media.id, auto: true });
+    expect(response.status).toBe(200);
+    const preview = trialPreviewDataSchema.parse((await readEnvelope(response)).data);
+    expect(preview.items).toHaveLength(3);
+    expect(preview.items.map((item) => item.params.video.quality)).toEqual([18, 23, 28]);
+
+    const count = harness.ctx.db
+      .query<{ total: number }, []>('SELECT COUNT(*) AS total FROM tasks')
+      .get();
+    expect(count?.total).toBe(0);
   });
 });

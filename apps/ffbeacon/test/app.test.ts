@@ -7,6 +7,7 @@ import {
   type FfmpegInfo,
   genericEnvelopeSchema,
   infoDataSchema,
+  PARAMS_CONTRACT,
   publicInfoSchema,
 } from '@ffbeacon/contract';
 import { createApp, type ServerContext } from '../src/server/app';
@@ -94,7 +95,7 @@ describe('GET /api/info (public shape)', () => {
     const info = publicInfoSchema.parse(body.data);
     expect(info.version).toBe('0.2.0');
     expect(info.schema).toBe(1);
-    expect(info.params_contract).toBe(1);
+    expect(info.params_contract).toBe(PARAMS_CONTRACT);
     expect(info.server.port).toBe(7701);
     expect(info.server.pid).toBe(4242);
     expect(info.server.boot_id).toBe('boot-test');

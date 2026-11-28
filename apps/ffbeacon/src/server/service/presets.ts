@@ -139,7 +139,10 @@ function assertNameFree(db: Database, name: string, exceptId: string | null): vo
     )
     .get(name, exceptId, exceptId);
   if (conflict) {
-    throw invalidFields([{ field: 'name', reason: 'already_exists' }]);
+    throw invalidFields(
+      [{ field: 'name', reason: 'already_exists' }],
+      'Pick another name; preset names match case-insensitively.',
+    );
   }
 }
 

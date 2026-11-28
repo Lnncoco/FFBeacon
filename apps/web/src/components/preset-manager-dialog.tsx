@@ -14,7 +14,14 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
-import { type ApiError, createPreset, deletePreset, toApiError, updatePreset } from '../lib/api';
+import {
+  type ApiError,
+  apiFieldIssues,
+  createPreset,
+  deletePreset,
+  toApiError,
+  updatePreset,
+} from '../lib/api';
 
 interface PresetManagerDialogProps {
   presets: PresetSummary[];
@@ -229,6 +236,9 @@ export function PresetManagerDialog({
                     placeholder="my-1080p"
                     spellCheck={false}
                   />
+                  <p className="text-2xs text-muted-foreground">
+                    名称不区分大小写，需唯一；套用时按名称匹配（如 My-1080P 等同 my-1080p）。
+                  </p>
                 </div>
                 <div className="space-y-1">
                   <Label htmlFor="preset-desc" className="text-meta text-muted-foreground">
@@ -263,9 +273,18 @@ export function PresetManagerDialog({
                   variant="destructive"
                   className="border-destructive/30 bg-destructive/10 text-destructive"
                 >
-                  <AlertTitle>{error.message}</AlertTitle>
+                  <AlertTitle>{presetErrorLabel(error)}</AlertTitle>
                   <AlertDescription className="break-all text-muted-foreground">
                     {error.hint}
+                    {apiFieldIssues(error.details).length > 0 ? (
+                      <ul className="mt-1 space-y-0.5 font-mono">
+                        {apiFieldIssues(error.details).map((issue) => (
+                          <li key={`${issue.field}:${issue.reason}`}>
+                            {issue.field}: {issue.reason}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
                   </AlertDescription>
                 </Alert>
               ) : null}
@@ -301,4 +320,12 @@ export function PresetManagerDialog({
       </DialogContent>
     </Dialog>
   );
+}
+
+function presetErrorLabel(error: ApiError): string {
+  return apiFieldIssues(error.details).some(
+    (issue) => issue.field === 'name' && issue.reason === 'already_exists',
+  )
+    ? '名称已被占用（不区分大小写）'
+    : error.message;
 }

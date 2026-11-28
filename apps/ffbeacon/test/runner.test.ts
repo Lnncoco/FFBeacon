@@ -10,6 +10,7 @@ import {
 } from '@ffbeacon/contract';
 import { compileTrial } from '@ffbeacon/ffmpeg';
 import { openDatabase, withWriteTx } from '../src/server/db';
+import { partialOutputPath } from '../src/server/paths';
 import { insertMedia } from '../src/server/repo/media';
 import {
   confirmDraftTask,
@@ -60,6 +61,7 @@ function insertSourceMedia(database: Database, root: string): void {
   const stats = statSync(path);
   insertMedia(database, 1, {
     id: 'm_test',
+    kind: 'source',
     path,
     real_path: path,
     size: stats.size,
@@ -117,6 +119,7 @@ function insertEncodedSourceMedia(database: Database, root: string): MediaFacts 
   };
   insertMedia(database, 1, {
     id: 'm_test',
+    kind: 'source',
     path,
     real_path: path,
     size: stats.size,
@@ -197,6 +200,7 @@ function insertRenderRow(
     argv_json: JSON.stringify(value.argv),
     warnings_json: '[]',
     derived_from_task_id: null,
+    derived_params_hash: null,
     log_path: logPath,
     created_by: 'cli',
     created_at: new Date().toISOString(),
@@ -294,6 +298,22 @@ function pidAlive(pid: number): boolean {
   }
 }
 
+function childPidOf(row: { run_meta_json: string | null } | null): number | null {
+  if (row?.run_meta_json === null || row === null) {
+    return null;
+  }
+  try {
+    const value: unknown = JSON.parse(row.run_meta_json);
+    if (typeof value !== 'object' || value === null) {
+      return null;
+    }
+    const pid = (value as { child_pid?: unknown }).child_pid;
+    return typeof pid === 'number' ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
 function slowArgvFor(outputPath: string, durationSeconds = 60): string[] {
   return [
     '-hide_banner',
@@ -341,15 +361,39 @@ describe.skipIf(!hasEncoder)('trial runner', () => {
     expect(row?.started_at).not.toBeNull();
     expect(row?.finished_at).not.toBeNull();
     expect(existsSync(outputPath)).toBe(true);
+    expect(existsSync(partialOutputPath(outputPath, 't_done'))).toBe(false);
     expect(existsSync(row?.log_path as string)).toBe(true);
     const log = readFileSync(row?.log_path as string, 'utf8');
-    expect(log).toContain('attempt 1/3');
+    expect(log).toMatch(/===== FFBeacon trial t_done \| \d{4}-\d{2}-\d{2}T/);
     expect(log).toContain('build 0.2.0');
     expect(log).toContain('argv ');
     expect(log).toContain('===== exit 0');
     const runMeta = JSON.parse(row?.run_meta_json ?? '{}') as { build?: { version?: string } };
     expect(runMeta.build?.version).toBe('0.2.0');
   }, 60_000);
+
+  test('a failed run leaves an existing deliverable byte-for-byte intact', async () => {
+    const root = tempDir('ffbeacon-runner-atomic-');
+    const database = setup(root);
+    insertSourceMedia(database, root);
+    const outputPath = join(root, 'tmp', 'trials', 't_existing.mp4');
+    const argv = doneArgv(outputPath);
+    argv[argv.indexOf('libx264')] = 'no_such_encoder';
+    insertRow(database, root, {
+      id: 't_existing',
+      argv,
+      outputName: 't_existing.mp4',
+    });
+    writeFileSync(outputPath, 'existing-deliverable');
+
+    const taskRunner = buildRunner(database, root);
+    taskRunner.start();
+    expect(await waitFor(() => getTaskById(database, 't_existing')?.status === 'failed')).toBe(
+      true,
+    );
+    expect(readFileSync(outputPath, 'utf8')).toBe('existing-deliverable');
+    expect(existsSync(partialOutputPath(outputPath, 't_existing'))).toBe(false);
+  }, 30_000);
 
   test('reports muxing and finalizing before done', async () => {
     const root = tempDir('ffbeacon-runner-phase-');
@@ -422,6 +466,7 @@ describe.skipIf(!hasEncoder)('trial runner', () => {
           capability_digest: null,
           duration_ms: compiled.duration_ms,
           warnings: compiled.warnings,
+          metrics: true,
         }),
         argv_json: JSON.stringify(compiled.argv),
         warnings_json: '[]',
@@ -477,11 +522,17 @@ describe.skipIf(!hasEncoder)('trial runner', () => {
     runner.start();
     expect(await waitFor(() => getTaskById(database, 't_slow')?.status === 'running')).toBe(true);
     expect(await waitFor(() => spawnedPid > 0)).toBe(true);
+    expect(await waitFor(() => childPidOf(getTaskById(database, 't_slow')) === spawnedPid)).toBe(
+      true,
+    );
 
     const canceled = cancelTasks(database, ['t_slow'], { runner });
     expect(canceled.tasks).toEqual([{ id: 't_slow', status: 'canceled' }]);
     expect(await waitFor(() => !pidAlive(spawnedPid), 15_000)).toBe(true);
     expect(await waitFor(() => !existsSync(outputPath), 10_000)).toBe(true);
+    expect(await waitFor(() => !existsSync(partialOutputPath(outputPath, 't_slow')), 10_000)).toBe(
+      true,
+    );
     expect(getTaskById(database, 't_slow')?.finished_at).not.toBeNull();
   }, 60_000);
 
@@ -707,7 +758,7 @@ describe('queue state without ffmpeg', () => {
     expect(getTaskById(database, 't_queued')?.status).toBe('canceled');
   });
 
-  test('boot recovery requeues an interrupted row while attempts remain', () => {
+  test('boot recovery fails a running row instead of retrying it', async () => {
     const root = tempDir('ffbeacon-recovery-');
     const database = setup(root);
     insertRow(database, root, {
@@ -716,28 +767,39 @@ describe('queue state without ffmpeg', () => {
       outputName: 't_stale.mp4',
     });
     database.run("UPDATE tasks SET status = 'running' WHERE id = 't_stale'");
+    const outputPath = join(root, 'tmp', 'trials', 't_stale.mp4');
+    writeFileSync(partialOutputPath(outputPath, 't_stale'), 'half-written');
 
-    expect(recoverInterruptedTasks(database)).toBe(1);
+    expect(await recoverInterruptedTasks(database)).toBe(1);
+    expect(existsSync(partialOutputPath(outputPath, 't_stale'))).toBe(false);
     const row = getTaskById(database, 't_stale');
-    expect(row?.status).toBe('queued');
-    expect(row?.attempt).toBe(2);
-    expect(row?.error_code).toBeNull();
-    expect(row?.warnings_json).toContain('retried_after_interruption');
-  });
-
-  test('boot recovery fails the last attempt instead of retrying forever', () => {
-    const root = tempDir('ffbeacon-recovery-exhausted-');
-    const database = setup(root);
-    insertRow(database, root, {
-      id: 't_last',
-      argv: doneArgv(join(root, 'tmp', 'trials', 't_last.mp4')),
-      outputName: 't_last.mp4',
-    });
-    database.run("UPDATE tasks SET status = 'running', attempt = 3 WHERE id = 't_last'");
-
-    expect(recoverInterruptedTasks(database)).toBe(1);
-    const row = getTaskById(database, 't_last');
     expect(row?.status).toBe('failed');
     expect(row?.error_code).toBe('interrupted');
+    expect(JSON.parse(row?.error_json ?? '{}')).toMatchObject({
+      details: { reason: 'server_restart' },
+    });
+    expect(row?.warnings_json).not.toContain('retried_after_interruption');
   });
+
+  test('boot recovery reaps the recorded child pid', async () => {
+    const root = tempDir('ffbeacon-recovery-pid-');
+    const database = setup(root);
+    insertRow(database, root, {
+      id: 't_orphan',
+      argv: doneArgv(join(root, 'tmp', 'trials', 't_orphan.mp4')),
+      outputName: 't_orphan.mp4',
+    });
+    const child = Bun.spawn({
+      cmd: [process.execPath, '-e', 'setInterval(() => {}, 1000)'],
+      stdout: 'ignore',
+      stderr: 'ignore',
+    });
+    database.run("UPDATE tasks SET status = 'running', run_meta_json = ? WHERE id = 't_orphan'", [
+      JSON.stringify({ child_pid: child.pid }),
+    ]);
+
+    expect(await recoverInterruptedTasks(database)).toBe(1);
+    expect(await waitFor(() => !pidAlive(child.pid), 15_000)).toBe(true);
+    await child.exited;
+  }, 20_000);
 });

@@ -1,9 +1,4 @@
-import {
-  MAX_TASK_ATTEMPTS,
-  MAX_TASK_LIMIT,
-  type TaskStatus,
-  type TaskSummary,
-} from '@ffbeacon/contract';
+import { MAX_TASK_LIMIT, type TaskStatus, type TaskSummary } from '@ffbeacon/contract';
 import { InboxIcon, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -19,8 +14,8 @@ import {
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { isFinishingPhase } from '../lib/taskPhase';
-import { formatBytes, formatDuration } from './source-panel';
 import { Dot, type DotTone } from './layout';
+import { formatBytes, formatDuration } from './source-panel';
 
 interface TaskQueueProps {
   tasks: TaskSummary[];
@@ -370,9 +365,6 @@ function progressNote(task: TaskSummary, position: number | null): string {
     return '未运行';
   }
   if (task.status === 'queued') {
-    if (task.attempt > 1) {
-      return `自动重试 ${task.attempt}/${MAX_TASK_ATTEMPTS}`;
-    }
     return position === null ? '等待槽位' : `队列第 ${position} 位`;
   }
   return '—';

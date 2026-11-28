@@ -41,26 +41,29 @@ FFmpeg 能力很强，但“选编码器、定质量、判断兼容性”的成�
 - 浏览器大文件上传；拖入不作为路径来源。
 - MediaInfo 依赖；插件系统；watchfolder；自动确认。
 - 内核内 LLM 调用、对话界面、提示词存储。
-- 桌面壳；浏览器就是界面（不做 Tauri / Electron 封装）。
+- 桌面壳；窗口用浏览器 app 模式承载（不做 Tauri / Electron / WebView 封装）。
 
 ### 2.3 运行依赖
 
-运行只需要 `ffmpeg` 与 `ffprobe`（同一构建）。缺失时服务照常启动，任务入口禁用并给下载入口；FFBeacon 不代下载、不打包。V1 不依赖 MediaInfo、Python、Node 或系统浏览器以外的组件。
+运行只需要 `ffmpeg` 与 `ffprobe`（同一构建）。缺失时服务照常启动，任务入口禁用：界面提供"获取 ffmpeg"一键安装到数据目录（spec §5.8），或按指引自行放置；不后台自动更新、不自建构建。V1 不依赖 MediaInfo、Python、Node 或系统浏览器以外的组件。
 
 ## 3. 运行形态
 
 | 项     | 决定                                                                                           |
 | ------ | ---------------------------------------------------------------------------------------------- |
-| 发布物 | 单个 `ffbeacon.exe`，自带 Bun 运行时与前端资源（约 115 MB）                                    |
-| 启动   | 无参数 = 起服务 + 打开浏览器；已有实例只打开浏览器；`--no-open` 给自动化与桌面壳               |
+| 发布物 | 单个 `ffbeacon.exe`，自带 Bun 运行时与前端资源（约 112 MB）                                    |
+| 启动   | 无参数 = 起服务 + 打开浏览器 app 模式窗口；已有实例只打开窗口；`--no-open` 给自动化            |
+| 窗口   | 优先 Edge/Chrome `--app=<url>` 独立窗口（无地址栏，贴近桌面应用）；失败回退默认浏览器          |
+| 无 web | 资产缺失时服务照常启动（API/CLI/SSE 可用）；`/` 返回内置占位页并记警告，不自动开浏览器         |
 | 单实例 | 数据目录独占锁；`server.json` 记录端口、pid、boot_id、token；存活判断靠 `/api/info`            |
 | 端口   | 默认 7701；隐式端口被占自动改用系统分配；显式 `--port` 冲突返回 `port_in_use`                  |
 | 服务   | 仅监听 `127.0.0.1`                                                                             |
 | 鉴权   | CLI 用 `server.json` 的 Bearer token；UI 由 HTML 响应下发 HttpOnly 会话 cookie；token 不进 URL |
 | 数据   | 默认 `%LOCALAPPDATA%\FFBeacon`；`--portable` 时用可执行文件旁 `data/`                          |
-| ffmpeg | 配置 → `bin/` → `PATH`；`ffmpeg` 与 `ffprobe` 必须同构建                                       |
+| ffmpeg | 配置 → 数据目录 `ffmpeg/bin/` → `bin/` → `PATH`；`ffmpeg` 与 `ffprobe` 必须同构建              |
+| 获取   | 缺 ffmpeg 时界面可一键下载安装到数据目录（sha256 校验、原子落盘，详见 §6 与 plan M8）          |
 
-服务窗口是 V1 的真实形态：双击 exe 会出现控制台，必须提示“关闭窗口即停止服务”。
+服务窗口是 V1 的真实形态：双击 exe 会出现控制台，必须提示“关闭窗口即停止服务”。界面用浏览器 app 模式窗口承载，不做 WebView/Electron 壳。
 
 ## 4. 架构
 
@@ -86,7 +89,7 @@ MCP*   ──┘                       └─> Runner（唯一 ffmpeg 执行方�
 
 ```text
 apps/
-  ffbeacon/                    # 单二进制：server + CLI + runner
+  core/                        # 单二进制：server + CLI + runner（@ffbeacon/core）
     src/
       main.ts                  # 进程入口：argv → serve/CLI，统一错误与退出码
       stdio.ts                 # 终端输出原语（stdout JSON、stderr 日志），CLI 与 serve 共用
@@ -98,7 +101,7 @@ apps/
         wait.ts                # wait 轮询循环
       server/
         app.ts                 # Hono 装配、中间件、鉴权闸门、统一错误出口
-        serve.ts               # 进程生命周期：配置→锁→端口→db→runner→恢复→开浏览器
+        serve.ts               # 进程生命周期：配置→锁→端口→db→runner→恢复→开窗口
         runner.ts              # 队列、spawn、进度、取消、清理钩子
         sse.ts                 # 事件总线 + 重放
         auth.ts                # token、cookie、Origin/Host 校验
@@ -109,7 +112,7 @@ apps/
         listen.ts              # 端口策略
         reply.ts               # 响应信封、JSON body 读取、校验错误映射
         errors.ts              # AppError 与错误码
-        static.ts              # 嵌入 embed/ 的静态资源与 SPA 回退
+        static.ts              # 嵌入 embed/ 的静态资源、guide 分片与 SPA 回退
         server-json.ts         # server.json 读写
         fs-json.ts             # 原子写 JSON
         build.ts               # version/commit/boot_id 构建标识
@@ -137,18 +140,18 @@ docs/
 
 ### 5.2 目录职责
 
-| 目录                 | 职责                                          | 禁止                               |
-| -------------------- | --------------------------------------------- | ---------------------------------- |
-| `cli/`               | 解析参数、调用服务、格式化输出                | 业务判断、SQL、直接 spawn ffmpeg   |
-| `server/routes/`     | 一个端点：解析入参、调一个 service、写信封    | SQL、ffmpeg、跨 route 复用业务逻辑 |
-| `server/service/`    | 业务判断、事务边界、调用 repo/runner/ffmpeg   | HTTP 类型、直接返回 Hono Response  |
-| `server/repo/`       | SQL 与行映射                                  | 业务规则、ffmpeg、HTTP             |
-| `server/*.ts`        | 单一基础设施能力                              | 互相塞业务                         |
-| `packages/contract`  | 契约与校验                                    | Node/Bun/React import              |
-| `packages/ffmpeg`    | 纯计算：能力映射、argv 编译、probe 解析、进度 | 文件系统、进程、时钟               |
-| `web/lib/`           | API 客户端、hooks、纯逻辑                     | JSX 组件                           |
-| `web/components/ui/` | shadcn 原语                                   | 业务逻辑                           |
-| `web/components/layout.tsx` | 跨页面布局原语                         | 业务状态、请求                     |
+| 目录                        | 职责                                          | 禁止                               |
+| --------------------------- | --------------------------------------------- | ---------------------------------- |
+| `cli/`                      | 解析参数、调用服务、格式化输出                | 业务判断、SQL、直接 spawn ffmpeg   |
+| `server/routes/`            | 一个端点：解析入参、调一个 service、写信封    | SQL、ffmpeg、跨 route 复用业务逻辑 |
+| `server/service/`           | 业务判断、事务边界、调用 repo/runner/ffmpeg   | HTTP 类型、直接返回 Hono Response  |
+| `server/repo/`              | SQL 与行映射                                  | 业务规则、ffmpeg、HTTP             |
+| `server/*.ts`               | 单一基础设施能力                              | 互相塞业务                         |
+| `packages/contract`         | 契约与校验                                    | Node/Bun/React import              |
+| `packages/ffmpeg`           | 纯计算：能力映射、argv 编译、probe 解析、进度 | 文件系统、进程、时钟               |
+| `web/lib/`                  | API 客户端、hooks、纯逻辑                     | JSX 组件                           |
+| `web/components/ui/`        | shadcn 原语                                   | 业务逻辑                           |
+| `web/components/layout.tsx` | 跨页面布局原语                                | 业务状态、请求                     |
 
 ### 5.3 文件职责
 
@@ -206,39 +209,43 @@ app.ts ─> routes/ ─> service/ ─> repo/ ─> db.ts
 
 ### 5.6 结构说明
 
-| 项                               | 处理                                                         |
-| -------------------------------- | ------------------------------------------------------------ |
-| `apps/ffbeacon/embed/`           | 构建产物（复制自 `apps/web/dist`），不入库，构建脚本生成      |
+| 项                               | 处理                                                              |
+| -------------------------------- | ----------------------------------------------------------------- |
+| `apps/core/embed/`               | 构建产物（复制自 `apps/web/dist`），不入库，构建脚本生成          |
 | `packages/ffmpeg` 类型重复       | 保留；故意重复 contract 的结构类型，保持零依赖，由 app 校验后调用 |
-| `service/log.ts` / `log-sink.ts`  | 保留；读与写分工，职责见 §5.3                                |
-| `lib/` 内的 `use*` hooks         | 保留；新增 hook 仍放 `lib/`，不引入第二套 hooks 目录          |
+| `service/log.ts` / `log-sink.ts` | 保留；读与写分工，职责见 §5.3                                     |
+| `lib/` 内的 `use*` hooks         | 保留；新增 hook 仍放 `lib/`，不引入第二套 hooks 目录              |
 
 除上表外没有命名例外：同名不同义的模块一律改名，不用“计划内例外”解释。
 
 ## 6. 关键决策与理由
 
-| 决策     | 选择                                        | 理由                                                          |
-| -------- | ------------------------------------------- | ------------------------------------------------------------- |
-| 运行时   | Bun 单二进制                                | 无需用户安装 Node；内置 SQLite/spawn/serve；115 MB 可接受     |
-| 机器接口 | JSON CLI 优先，MCP 后置                     | 能执行 shell 的客户端是 MCP 客户端的超集；调试与契约成本更低  |
-| 数据模型 | 单 `tasks` 表，两 kind，七状态              | 折叠 Plan/Experiment/Job 四层；AI 与人看同一行                |
-| 业务实现 | 三个适配器共用 service                      | 一致性靠“只有一个实现”，不靠两端对齐                          |
-| 存储     | `bun:sqlite` + WAL + 手写 SQL               | 四张表、单进程；ORM 只增加层数                                |
-| ffmpeg   | 外置 BYO                                    | 规避 GPL/专利分发链条；复用用户已有硬件构建                   |
-| 内核 AI  | 零 LLM 代码                                 | 模型判断在外部 agent；事实与执行在内核                        |
-| 确认闸门 | 只有 UI 会话能确认/拒绝                     | 人机同源，但“交付必须人确认”；Bearer 不能代替人               |
-| HDR      | 默认自动 tonemap，`none` 需显式             | 手机 HDR 源是主力场景；拒绝等于挡住主用例                     |
-| 指标     | 默认体积/码率 + 缩略图；`--metrics` 才 SSIM | reference 需再解码一遍源；默认常开会与编码争 CPU              |
-| 重试     | 不自动重试；重启置 `interrupted`            | 重启不是任务故障；显式重建比隐式重跑更可解释                  |
-| 临时产物 | 24h + 手动清理 + pin 被草稿引用的产物       | 规则越少越不容易误删；pin 保证从 trial 派生 render 时文件还在 |
-| 输出事实 | 产物写入 `media` 并挂到任务                 | verify 与审计需要；能发现两个任务写同一输出                   |
-| 崩溃恢复 | 落库子进程 pid，启动时收割孤儿              | 父进程被强杀时 ffmpeg 可能存活；不收割会与后续任务双写同一输出 |
-| 资源上限 | 临时空间与单任务墙钟（值见 spec §2）        | 防止一个 4K 长片拖垮整机                                      |
-| 日志     | 每任务合并日志，前 4 MiB + 后 128 KiB       | 完整 stderr 不灌进 AI 上下文；磁盘可控                        |
-| 队列     | trial 与 render 两条独立队列                | render 不被两个长 trial 长时间占满                            |
-| 能力探测 | 单帧试编 + TTL 缓存                         | `-encoders` 列表不等于可用；驱动/硬件差异只能实测             |
-| 端口     | 隐式回退，显式冲突报错                      | 双击即用优先；自动化需要确定性                                |
-| 文档     | 5 个文件、单一权威源                        | 旧文档多源重复已导致矛盾；历史交给 git                        |
+| 决策        | 选择                                          | 理由                                                                                                     |
+| ----------- | --------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| 运行时      | Bun 单二进制                                  | 无需用户安装 Node；内置 SQLite/spawn/serve；112 MB 可接受                                                |
+| 机器接口    | JSON CLI 优先，MCP 后置                       | 能执行 shell 的客户端是 MCP 客户端的超集；调试与契约成本更低                                             |
+| 数据模型    | 单 `tasks` 表，两 kind，七状态                | 折叠 Plan/Experiment/Job 四层；AI 与人看同一行                                                           |
+| 业务实现    | 三个适配器共用 service                        | 一致性靠“只有一个实现”，不靠两端对齐                                                                     |
+| 存储        | `bun:sqlite` + WAL + 手写 SQL                 | 四张表、单进程；ORM 只增加层数                                                                           |
+| ffmpeg      | 外置 BYO                                      | 规避 GPL/专利分发链条；复用用户已有硬件构建                                                              |
+| 内核 AI     | 零 LLM 代码                                   | 模型判断在外部 agent；事实与执行在内核                                                                   |
+| 确认闸门    | 只有 UI 会话能确认/拒绝                       | 人机同源，但“交付必须人确认”；Bearer 不能代替人                                                          |
+| HDR         | 默认自动 tonemap，`none` 需显式               | 手机 HDR 源是主力场景；拒绝等于挡住主用例                                                                |
+| 指标        | 默认体积/码率 + 缩略图；`--metrics` 才 SSIM   | reference 需再解码一遍源；默认常开会与编码争 CPU                                                         |
+| 重试        | 不自动重试；重启置 `interrupted`              | 重启不是任务故障；显式重建比隐式重跑更可解释                                                             |
+| 临时产物    | 24h + 手动清理 + pin 被草稿引用的产物         | 规则越少越不容易误删；pin 保证从 trial 派生 render 时文件还在                                            |
+| 输出事实    | 产物写入 `media` 并挂到任务                   | verify 与审计需要；能发现两个任务写同一输出                                                              |
+| 崩溃恢复    | 落库子进程 pid，启动时收割孤儿                | 父进程被强杀时 ffmpeg 可能存活；不收割会与后续任务双写同一输出                                           |
+| 资源上限    | 临时空间与单任务墙钟（值见 spec §2）          | 防止一个 4K 长片拖垮整机                                                                                 |
+| 日志        | 每任务合并日志，前 4 MiB + 后 128 KiB         | 完整 stderr 不灌进 AI 上下文；磁盘可控                                                                   |
+| 队列        | trial 与 render 两条独立队列                  | render 不被两个长 trial 长时间占满                                                                       |
+| 能力探测    | 单帧试编 + TTL 缓存                           | `-encoders` 列表不等于可用；驱动/硬件差异只能实测                                                        |
+| 端口        | 隐式回退，显式冲突报错                        | 双击即用优先；自动化需要确定性                                                                           |
+| 内核命名    | `apps/core`（包 `@ffbeacon/core`）            | 无界面也完整、AI JSON CLI 是一等公民；web 只是嵌入资产                                                   |
+| 无 web      | 资产缺失降级运行，不硬失败                    | 内核独立性是产品身份；构建缺失只影响浏览器界面                                                           |
+| 窗口        | 浏览器 app 模式窗口，不做 WebView/Electron 壳 | 零新依赖获得"独立窗口"桌面感；壳的维护成本不成比例                                                       |
+| ffmpeg 获取 | 界面一键下载到数据目录（BYO 保留）            | 学习 Ghost-Downloader：固定源 + sha256 + 原子落盘 + doctor 卡片三态；点一下可用不改变"外置 ffmpeg"的定位 |
+| 文档        | 5 个文件、单一权威源                          | 旧文档多源重复已导致矛盾；历史交给 git                                                                   |
 
 ## 7. 界面
 
@@ -262,6 +269,12 @@ app.ts ─> routes/ ─> service/ ─> repo/ ─> db.ts
 - 浅色为默认，深色是持久化可选项；暖中性色，不用高饱和强调色。
 - 文案用直接动作词（“试编码”“交付”“取消”），不用系统术语。
 - 界面没有第二套状态机，也没有 AI 专属页面。
+- 参数摘要短语由服务端生成单一来源（`TaskSummary.params_label`），队列行、详情页、对照页共用，AI 与人看到同一短语。
+- 压缩方式三档（CRF / 目标码率 / 目标体积）与画质指标开关都在参数主区可见；高级参数只收低频字段（帧率、Profile、裁剪、字幕）。
+- guide 与 doctor 的入口放在“看不懂 / 查不了”的现场：参数编辑器旁（guide）、设置 FFmpeg 组与 probe 失败提示（doctor）；不做独立帮助中心。
+- suggest 候选理由在界面按 `reason_code` 映射为中文，英文原文保留在 title 供 AI 对照；未知 code 回退显示原文。
+- 自动三档创建失败时保留弹窗与三档内容，错误内联展示，不把上下文丢回侧栏。
+- 破坏性操作（清理）的文案必须与实际保留范围一致（pin、草稿引用、运行中），可预览影响范围。
 
 ## 8. 产品验收
 
@@ -275,7 +288,7 @@ app.ts ─> routes/ ─> service/ ─> repo/ ─> db.ts
 8. 拒绝草稿并写原因，AI 下一次查询能读到。
 9. 失败返回 code + hint，完整日志不整包灌入上下文。
 10. 源文件永不被写；已存在的输出在未确认覆盖时不被替换。
-11. 二次启动只打开浏览器；默认端口被占用时自动改用随机端口；显式端口冲突有明确错误。
+11. 二次启动只打开窗口（app 模式优先）；默认端口被占用时自动改用随机端口；显式端口冲突有明确错误。
 12. 所有 trial/render 都能看到来源 `media_id`；跨分辨率不产出 SSIM 结论。
 13. Windows 上取消任务后，进程列表无 ffmpeg 子进程。
 14. 手工改坏 `config.json` 后重启，服务仍以默认值启动，`info.config.warnings` 可读。
@@ -296,4 +309,5 @@ app.ts ─> routes/ ─> service/ ─> repo/ ─> db.ts
 - 任意 filtergraph、多输入、插件系统。
 - 自动确认、AI 直接交付、预算三件套。
 - 全量媒体库管理、watchfolder、编码器历史账本。
-- 不做桌面壳；界面由系统浏览器打开。
+- 不做 WebView/Electron 桌面壳；窗口由浏览器 app 模式承载，控制台窗口保留。
+- 不做 ffmpeg 后台自动更新与自建 ffmpeg 构建管线；一键获取只装官方发布构建。

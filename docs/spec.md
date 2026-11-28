@@ -31,14 +31,14 @@
 
 ### 1.3 退出码
 
-| 码  | 含义                                                                         |
-| --- | ---------------------------------------------------------------------------- |
+| 码  | 含义                                                                                                                                  |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------- |
 | 0   | 命令执行成功；任务进入 `failed`/`canceled`/`rejected` 属于数据，不是命令失败；`wait` 遇到草稿也返回 0（响应带 `pending_review:true`） |
-| 1   | 其余命令错误：用法、参数、鉴权、状态冲突、执行失败；`verify` 未通过          |
-| 2   | `not_found`                                                                  |
-| 3   | `server_unreachable`                                                         |
-| 4   | `timeout`（含 `wait` 超时）                                                  |
-| 5   | `unknown`（契约不匹配等内部错误）                                            |
+| 1   | 其余命令错误：用法、参数、鉴权、状态冲突、执行失败；`verify` 未通过                                                                   |
+| 2   | `not_found`                                                                                                                           |
+| 3   | `server_unreachable`                                                                                                                  |
+| 4   | `timeout`（含 `wait` 超时）                                                                                                           |
+| 5   | `unknown`（契约不匹配等内部错误）                                                                                                     |
 
 ### 1.4 权限矩阵
 
@@ -52,6 +52,7 @@
 | 读取配置（`config get` / `info`）                                               | ✅                      | ✅                        |
 | 修改全局设置（写 `config.json`）                                                | ❌                      | ✅                        |
 | 预设定稿（创建/修改/删除）                                                      | ❌                      | ✅                        |
+| 一键获取 ffmpeg（`/api/ffmpeg/install`）                                        | ❌                      | ✅（仅浏览器会话）        |
 | `raw` 诊断透传                                                                  | ✅（仅 Bearer token）   | ❌（界面不提供）          |
 | 文件选择 / 源与产物预览（`/api/fs`、`/api/*/file`、缩略图）                     | ✅（Bearer token）      | ✅（UI cookie，主要入口） |
 | 清理 trial 临时产物                                                             | ✅（REST，无 CLI 命令） | ✅（队列按钮）            |
@@ -64,9 +65,10 @@
 ### 2.1 发布与启动
 
 - 发布物是单个 `ffbeacon.exe`，内嵌 Bun 运行时与 `embed/` 静态资源（构建时由 `apps/web/dist` 复制）。
-- 无参数运行 = `serve` 并打开默认浏览器；已有实例在跑时只打开浏览器。
-- `--no-open` 供自动化与桌面壳；`serve` 也可显式带 `--port`。
+- 无参数运行 = `serve` 并打开窗口；已有实例在跑时只打开窗口。
+- 窗口优先用本机 Edge/Chrome 的 app 模式（`--app=<url>`，无地址栏的独立窗口）；检测不到或启动失败回退系统默认浏览器。`FFBEACON_OPEN=browser` 强制默认浏览器；`--no-open` 完全不打开，供自动化。
 - 服务只监听 `127.0.0.1`。
+- web 资产缺失（源码运行未构建）不阻塞启动：API、CLI、SSE 照常可用；`/` 与静态路径返回内置占位页（说明 headless 模式与构建方法），不自动打开窗口，启动日志给出警告。JSON 启动信封带 `web_assets: false`。打包后的 exe 始终内嵌资产，不会进入该状态。
 
 ### 2.2 单实例与服务发现
 
@@ -85,7 +87,7 @@
 }
 ```
 
-- 数据目录下 `server.lock` 为独占锁。锁被持有时读 `server.json`，请求 `GET /api/info` 校验 `boot_id` 与 pid：存活则只打开浏览器，进程已死则接管。
+- 数据目录下 `server.lock` 为独占锁。锁被持有时读 `server.json`，请求 `GET /api/info` 校验 `boot_id` 与 pid：存活则只打开窗口，进程已死则接管。
 - CLI 查找顺序：`FFBEACON_SERVER` 环境变量 → 默认数据目录的 `server.json` → `--portable` 时可执行文件旁 `data/server.json` → 默认端口 `7701`。
 - 候选必须用公开 `GET /api/info` 探活，并与文件中的 `boot_id` 和 pid 完全匹配后才采用其 token。
 - 全部不活返回 `server_unreachable`；实例活着但没有匹配的 `server.json` 返回 `unauthorized`。陈旧文件不会遮蔽活实例，也不会把 token 发给别的进程。
@@ -113,7 +115,7 @@
 | 默认              | Windows `%LOCALAPPDATA%\FFBeacon`；其他平台 XDG 目录 |
 | 显式 `--portable` | 可执行文件旁 `data/`                                 |
 
-目录内包含：`ffbeacon.sqlite`、`config.json`、`server.json`、`server.lock`、`logs/`、`tmp/`、`doctor.json`。
+目录内包含：`ffbeacon.sqlite`、`config.json`、`server.json`、`server.lock`、`logs/`、`tmp/`、`doctor.json`、`ffmpeg/bin/`（一键获取的 ffmpeg 安装位置，含 `VERSION` 标记）。
 
 ### 2.6 配置文件
 
@@ -340,6 +342,7 @@ media.fingerprint_sha256
   "group_id": "g_...",
   "source_name": "a.mp4",
   "output_name": "a.ffbeacon.mp4",
+  "params_label": "H.264 · CRF 23",
   "progress": 0.42,
   "phase": "encoding",
   "speed": 2.1,
@@ -355,6 +358,7 @@ media.fingerprint_sha256
 
 - `next_action`：`confirm`（draft 等人确认）、`wait`（queued/running）、`null`（终态）。
 - `terminal` 由 status 派生，但显式返回。
+- `params_label` 是服务端生成的参数摘要短语（如 `H.264 · CRF 23`、`H.265 · 目标 500MB`、`H.264 · 码率 8M`），在创建/更新时从展开参数生成；列表行、详情页、对照页共用，AI 与人读到同一短语。
 - 列表不含完整路径、参数或日志；完整信息只走 `TaskDetail`。
 
 **TaskDetail**（`show`）：
@@ -417,27 +421,27 @@ media.fingerprint_sha256
 
 ### 4.2 字段
 
-| 字段                 | 类型                                           | 默认          | 校验                                                                 |
-| -------------------- | ---------------------------------------------- | ------------- | -------------------------------------------------------------------- |
-| `video.codec`        | `h264 \| hevc \| av1 \| vp9`                   | `h264`        | 与 `container`、`hwaccel` 兼容                                       |
-| `video.hwaccel`      | `none \| nvenc \| qsv \| amf \| videotoolbox`   | `none`        | `doctor` 单帧试编通过才接受；平台不支持时枚举仍可解析但试编拒绝       |
+| 字段                 | 类型                                           | 默认          | 校验                                                                          |
+| -------------------- | ---------------------------------------------- | ------------- | ----------------------------------------------------------------------------- |
+| `video.codec`        | `h264 \| hevc \| av1 \| vp9`                   | `h264`        | 与 `container`、`hwaccel` 兼容                                                |
+| `video.hwaccel`      | `none \| nvenc \| qsv \| amf \| videotoolbox`  | `none`        | `doctor` 单帧试编通过才接受；平台不支持时枚举仍可解析但试编拒绝               |
 | `video.quality`      | integer \| null                                | 按编码器      | UI 范围 0–63，实际范围按编码器；越低越好；与 `bitrate`、`target_size_mb` 互斥 |
-| `video.bitrate`      | integer \| null                                | null          | bps；与 `quality`、`target_size_mb` 互斥                              |
-| `video.speed`        | `fastest \| fast \| medium \| slow \| slowest` | `medium`      | 按编码器映射；不跨编码器比数值                                        |
-| `video.resolution`   | `source \| 720p \| 1080p \| 1440p \| 2160p`    | `source`      | 短边语义；默认不放大；按显示几何修正 rotation                         |
-| `video.fps`          | number \| null                                 | null          | 0.1–240；null 跟随源；VFR 见 §4.7                                    |
-| `video.pixel_format` | `yuv420p \| yuv420p10le`                       | `yuv420p`     | 8-bit 是兼容性底线；10-bit 需编码器支持                               |
-| `video.tonemap`      | `auto \| none \| bt2390 \| hable`              | `auto`        | 只影响 HDR 源；见 §4.3                                               |
-| `video.advanced`     | object                                         | `{}`          | 仅白名单键，见 §4.4                                                  |
-| `audio.mode`         | `encode \| copy \| none`                       | `encode`      | `copy` 仅容器兼容时                                                   |
-| `audio.codec`        | `aac \| opus \| null`                          | `aac`         | `encode` 时必填；`copy`/`none` 时必须 null                            |
-| `audio.bitrate`      | integer \| null                                | 128000        | bps；`copy`/`none` 时必须 null                                        |
-| `container`          | `mp4 \| mkv \| webm`                           | `mp4`         | 与编码器/音频兼容                                                    |
-| `faststart`          | boolean                                        | mp4 为 `true` | 仅 mp4 生效                                                          |
-| `subtitles`          | `none \| copy`                                 | `none`        | `copy` 仅兼容容器；不支持的轨显式拒绝                                |
-| `trim.start_ms`      | integer                                        | 0             | ≥ 0                                                                  |
-| `trim.end_ms`        | integer \| null                                | null          | > start；≤ 源时长                                                    |
-| `target_size_mb`     | number \| null                                 | null          | 1–102400；与 `quality`、`bitrate` 互斥；见 §4.5                       |
+| `video.bitrate`      | integer \| null                                | null          | bps；与 `quality`、`target_size_mb` 互斥                                      |
+| `video.speed`        | `fastest \| fast \| medium \| slow \| slowest` | `medium`      | 按编码器映射；不跨编码器比数值                                                |
+| `video.resolution`   | `source \| 720p \| 1080p \| 1440p \| 2160p`    | `source`      | 短边语义；默认不放大；按显示几何修正 rotation                                 |
+| `video.fps`          | number \| null                                 | null          | 0.1–240；null 跟随源；VFR 见 §4.7                                             |
+| `video.pixel_format` | `yuv420p \| yuv420p10le`                       | `yuv420p`     | 8-bit 是兼容性底线；10-bit 需编码器支持                                       |
+| `video.tonemap`      | `auto \| none \| bt2390 \| hable`              | `auto`        | 只影响 HDR 源；见 §4.3                                                        |
+| `video.advanced`     | object                                         | `{}`          | 仅白名单键，见 §4.4                                                           |
+| `audio.mode`         | `encode \| copy \| none`                       | `encode`      | `copy` 仅容器兼容时                                                           |
+| `audio.codec`        | `aac \| opus \| null`                          | `aac`         | `encode` 时必填；`copy`/`none` 时必须 null                                    |
+| `audio.bitrate`      | integer \| null                                | 128000        | bps；`copy`/`none` 时必须 null                                                |
+| `container`          | `mp4 \| mkv \| webm`                           | `mp4`         | 与编码器/音频兼容                                                             |
+| `faststart`          | boolean                                        | mp4 为 `true` | 仅 mp4 生效                                                                   |
+| `subtitles`          | `none \| copy`                                 | `none`        | `copy` 仅兼容容器；不支持的轨显式拒绝                                         |
+| `trim.start_ms`      | integer                                        | 0             | ≥ 0                                                                           |
+| `trim.end_ms`        | integer \| null                                | null          | > start；≤ 源时长                                                             |
+| `target_size_mb`     | number \| null                                 | null          | 1–102400；与 `quality`、`bitrate` 互斥；见 §4.5                               |
 
 - 未知字段直接拒绝，不静默忽略。
 - 校验失败一次返回全部问题：`parameter_invalid`，`details.fields=[{field,reason}]`。
@@ -471,17 +475,17 @@ media.fingerprint_sha256
 
 ### 4.7 源特征策略
 
-| 源特征                | 策略                                                     | 警告/错误                      |
-| --------------------- | -------------------------------------------------------- | ------------------------------ |
-| rotation              | 按 `display_width/display_height` 缩放，默认 autorotate  | 无                             |
-| HDR（PQ/HLG，或 BT.2020 + 10-bit） | 默认 tonemap 到 SDR；`none` 需显式          | `hdr_tonemapped` / `hdr_tonemap_disabled` / `hdr_unsupported` |
-| VFR                   | 未指定 `fps` 时按 `avg_fps` 转 CFR；指定则用指定值        | `vfr_converted`                |
-| 奇数宽高 / 非方形像素 | `trunc(iw*sar/2)*2` 修正；默认不放大                     | `dimensions_adjusted`          |
-| 10-bit / 4:2:2        | 默认输出 `yuv420p`；显式 `pixel_format` 才保留 10-bit    | `bit_depth_reduced`            |
-| 多音轨                | 默认第一条，`audio.mode` 可 copy/encode/none             | `audio_tracks_dropped`         |
-| 字幕                  | 默认丢弃；`subtitles: copy` 仅兼容容器                   | `subtitles_dropped`            |
-| 分辨率                | 短边语义；竖屏 1080p 仍是短边 1080；不放大               | 无                             |
-| trim                  | 毫秒；`-ss` 默认在 `-i` 前（快速定位，误差 ≤ 1 秒）       | 无                             |
+| 源特征                             | 策略                                                    | 警告/错误                                                     |
+| ---------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------- |
+| rotation                           | 按 `display_width/display_height` 缩放，默认 autorotate | 无                                                            |
+| HDR（PQ/HLG，或 BT.2020 + 10-bit） | 默认 tonemap 到 SDR；`none` 需显式                      | `hdr_tonemapped` / `hdr_tonemap_disabled` / `hdr_unsupported` |
+| VFR                                | 未指定 `fps` 时按 `avg_fps` 转 CFR；指定则用指定值      | `vfr_converted`                                               |
+| 奇数宽高 / 非方形像素              | `trunc(iw*sar/2)*2` 修正；默认不放大                    | `dimensions_adjusted`                                         |
+| 10-bit / 4:2:2                     | 默认输出 `yuv420p`；显式 `pixel_format` 才保留 10-bit   | `bit_depth_reduced`                                           |
+| 多音轨                             | 默认第一条，`audio.mode` 可 copy/encode/none            | `audio_tracks_dropped`                                        |
+| 字幕                               | 默认丢弃；`subtitles: copy` 仅兼容容器                  | `subtitles_dropped`                                           |
+| 分辨率                             | 短边语义；竖屏 1080p 仍是短边 1080；不放大              | 无                                                            |
+| trim                               | 毫秒；`-ss` 默认在 `-i` 前（快速定位，误差 ≤ 1 秒）     | 无                                                            |
 
 ### 4.8 preset
 
@@ -503,27 +507,27 @@ media.fingerprint_sha256
 
 ### 5.1 命令表
 
-| 分组   | 命令      | 写入         | 用途                               |
-| ------ | --------- | ------------ | ---------------------------------- |
-| 运行   | `serve`   | —            | 启动服务，打印 URL 与 token        |
-| 元信息 | `info`    | —            | 版本、服务状态、ffmpeg、任务计数   |
-| 元信息 | `schema`  | —            | 机器可读的命令契约                 |
-| 元信息 | `config`  | —            | 配置路径与生效值（只读）           |
-| 元信息 | `doctor`  | —            | 编码器 / 滤镜 / 硬件能力           |
-| 元信息 | `guide`   | —            | 输出机制说明（嵌入资源）           |
-| 媒体   | `probe`   | `media` 表   | 媒体事实                           |
-| 媒体   | `inspect` | —            | 深度技术信息（只读）               |
-| 候选   | `presets` | —            | 列出预设（只读）                   |
-| 候选   | `suggest` | —            | 返回 2–3 档候选参数与预估（只读）  |
-| 任务   | `trial`   | 任务         | 批量创建试编码                     |
-| 任务   | `status`  | —            | 任务列表（可过滤、可增量）         |
-| 任务   | `show`    | —            | 单任务全量信息                     |
-| 任务   | `log`     | —            | 游标分页读日志                     |
-| 任务   | `render`  | 任务         | 创建 `draft`，不执行               |
-| 任务   | `cancel`  | 任务         | 取消试编码                         |
-| 任务   | `wait`    | —            | 阻塞至终态、草稿或超时             |
-| 诊断   | `verify`  | —            | 成品核验（只读）                   |
-| 诊断   | `raw`     | 日志         | 原版 ffmpeg / ffprobe 透传，不建任务 |
+| 分组   | 命令      | 写入       | 用途                                 |
+| ------ | --------- | ---------- | ------------------------------------ |
+| 运行   | `serve`   | —          | 启动服务，打印 URL 与 token          |
+| 元信息 | `info`    | —          | 版本、服务状态、ffmpeg、任务计数     |
+| 元信息 | `schema`  | —          | 机器可读的命令契约                   |
+| 元信息 | `config`  | —          | 配置路径与生效值（只读）             |
+| 元信息 | `doctor`  | —          | 编码器 / 滤镜 / 硬件能力             |
+| 元信息 | `guide`   | —          | 输出机制说明（嵌入资源）             |
+| 媒体   | `probe`   | `media` 表 | 媒体事实                             |
+| 媒体   | `inspect` | —          | 深度技术信息（只读）                 |
+| 候选   | `presets` | —          | 列出预设（只读）                     |
+| 候选   | `suggest` | —          | 返回 2–3 档候选参数与预估（只读）    |
+| 任务   | `trial`   | 任务       | 批量创建试编码                       |
+| 任务   | `status`  | —          | 任务列表（可过滤、可增量）           |
+| 任务   | `show`    | —          | 单任务全量信息                       |
+| 任务   | `log`     | —          | 游标分页读日志                       |
+| 任务   | `render`  | 任务       | 创建 `draft`，不执行                 |
+| 任务   | `cancel`  | 任务       | 取消试编码                           |
+| 任务   | `wait`    | —          | 阻塞至终态、草稿或超时               |
+| 诊断   | `verify`  | —          | 成品核验（只读）                     |
+| 诊断   | `raw`     | 日志       | 原版 ffmpeg / ffprobe 透传，不建任务 |
 
 `start` 注册为 `serve` 的别名，不单独计数。
 
@@ -535,7 +539,7 @@ media.fingerprint_sha256
 ffbeacon serve [--port <n>] [--no-open] [--portable]
 ```
 
-无参数运行等价于 `serve` 并打开浏览器。启动、单实例、端口与认证见 §2.1–§2.3。
+无参数运行等价于 `serve` 并打开窗口（app 模式优先）。启动、单实例、端口与认证见 §2.1–§2.3。
 
 **`info`**
 
@@ -552,7 +556,13 @@ ffbeacon info
   "schema": 1,
   "params_contract": 1,
   "seq": 412,
-  "server": { "url": "http://127.0.0.1:7701", "port": 7701, "pid": 21884, "boot_id": "…", "uptime": 812 },
+  "server": {
+    "url": "http://127.0.0.1:7701",
+    "port": 7701,
+    "pid": 21884,
+    "boot_id": "…",
+    "uptime": 812
+  },
   "ffmpeg": { "path": "…", "version": "8.0.1", "ffprobe": "8.0.1" },
   "counts": { "drafts": 2, "queued": 1, "running": 1 },
   "config": { "path": "…", "warnings": [], "documents": { "ffmpeg_download": "…" } },
@@ -606,7 +616,7 @@ ffbeacon presets [--json]
 ffbeacon suggest (--media <id> | --source <path>) [--target-size-mb <n>] [--preset <name>]
 ```
 
-返回 2–3 档候选（`quality` / `balanced` / `small`），每档含完整参数、预估输出体积、预估耗时与一句理由。规则来自 §4.7 的源特征表与编码器矩阵，不调用 AI、不写任务表。`--target-size-mb` 给出时改为按目标体积分档（两遍）。预估是近似值，响应中标记 `estimated: true`。`trial --auto` 使用同一候选集。
+返回 2–3 档候选（`quality` / `balanced` / `small`），每档含完整参数、预估输出体积、预估耗时与理由。理由拆为两个不可变字段：`reason_code`（受控枚举，如 `crf_quality`、`balanced_default`、`size_tradeoff`、`target_size`，供界面映射中文）与 `reason`（英文原句，供 AI 与调试）。规则来自 §4.7 的源特征表与编码器矩阵，不调用 AI、不写任务表。`--target-size-mb` 给出时改为按目标体积分档（两遍）。预估是近似值，响应中标记 `estimated: true`。`trial --auto` 使用同一候选集；`reason_code` 进入 `SUGGEST_VERSION` 的取值范围，新增或改动 code 时递增。
 
 **`trial`**
 
@@ -695,37 +705,39 @@ ffbeacon raw --from-task <id> [--dry-run] [--timeout <s>]
 
 ### 5.3 REST
 
-| 方法   | 路径                         | 身份        | 说明                                       |
-| ------ | ---------------------------- | ----------- | ------------------------------------------ |
-| GET    | `/api/info`                  | 任意        | 同 `info`；`?full=1` 需要凭据              |
-| GET    | `/api/settings`              | 任意        | 配置安全视图                               |
-| PATCH  | `/api/settings`              | **cookie**  | 写白名单键，返回 `restart_required`        |
-| GET    | `/api/doctor`                | 任意        | `?refresh=1` 强制重测                      |
-| POST   | `/api/probe`                 | 任意        | `{path, refresh?}`，写 `media` 并返回事实  |
-| GET    | `/api/fs`                    | 任意        | `?path=` 列目录，最多 1000 项              |
-| GET    | `/api/inspect`               | 任意        | `?path=&section=` 深度信息，不写库         |
-| GET    | `/api/presets`               | 任意        | 预设列表                                   |
-| POST   | `/api/presets`               | cookie      | 新建预设                                   |
-| PATCH  | `/api/presets/:id`           | cookie      | 修改用户预设                               |
-| DELETE | `/api/presets/:id`           | cookie      | 删除用户预设                               |
-| POST   | `/api/suggest`               | 任意        | 候选与预估                                 |
-| POST   | `/api/trial`                 | 任意        | 创建 trial（同 CLI）                       |
-| POST   | `/api/trial/preview`         | 任意        | 只编译不入队，供确认页展示命令             |
-| POST   | `/api/render`                | 任意        | 创建 render 草稿（同 CLI）                 |
-| GET    | `/api/tasks`                 | 任意        | 列表，参数同 `status`                      |
-| GET    | `/api/tasks/:id`             | 任意        | 详情                                       |
-| GET    | `/api/tasks/:id/log`         | 任意        | 日志分页                                   |
-| POST   | `/api/tasks/:id/confirm`     | **仅 cookie** | 草稿入队，绑定 `params_hash`             |
-| POST   | `/api/tasks/:id/reject`      | **仅 cookie** | 拒绝草稿                                 |
-| POST   | `/api/tasks/:id/cancel`      | 任意        | 取消                                       |
-| GET    | `/api/tasks/:id/verify`      | 任意        | 核验结果                                   |
-| GET    | `/api/tasks/:id/file`        | 任意        | 输出文件，支持 `Range`                     |
-| GET    | `/api/tasks/:id/thumbnail`   | 任意        | 产物缩略图                                 |
-| GET    | `/api/media/:id/file`        | 任意        | 源文件，支持 `Range`                       |
-| GET    | `/api/media/:id/thumbnail`   | 任意        | 源缩略图                                   |
-| POST   | `/api/raw`                   | **仅 Bearer** | 透传 ffmpeg / ffprobe，审计               |
-| POST   | `/api/tmp/cleanup`           | 任意        | 清理临时文件                               |
-| GET    | `/api/events`                | cookie      | SSE                                        |
+| 方法   | 路径                       | 身份          | 说明                                      |
+| ------ | -------------------------- | ------------- | ----------------------------------------- |
+| GET    | `/api/info`                | 任意          | 同 `info`；`?full=1` 需要凭据             |
+| GET    | `/api/settings`            | 任意          | 配置安全视图                              |
+| PATCH  | `/api/settings`            | **cookie**    | 写白名单键，返回 `restart_required`       |
+| GET    | `/api/doctor`              | 任意          | `?refresh=1` 强制重测                     |
+| POST   | `/api/ffmpeg/install`      | **cookie**    | 一键获取 ffmpeg（下载→校验→解压→落盘）    |
+| GET    | `/api/ffmpeg/install`      | 任意          | 安装状态与进度（轮询）                    |
+| POST   | `/api/probe`               | 任意          | `{path, refresh?}`，写 `media` 并返回事实 |
+| GET    | `/api/fs`                  | 任意          | `?path=` 列目录，最多 1000 项             |
+| GET    | `/api/inspect`             | 任意          | `?path=&section=` 深度信息，不写库        |
+| GET    | `/api/presets`             | 任意          | 预设列表                                  |
+| POST   | `/api/presets`             | cookie        | 新建预设                                  |
+| PATCH  | `/api/presets/:id`         | cookie        | 修改用户预设                              |
+| DELETE | `/api/presets/:id`         | cookie        | 删除用户预设                              |
+| POST   | `/api/suggest`             | 任意          | 候选与预估                                |
+| POST   | `/api/trial`               | 任意          | 创建 trial（同 CLI）                      |
+| POST   | `/api/trial/preview`       | 任意          | 只编译不入队，供确认页展示命令            |
+| POST   | `/api/render`              | 任意          | 创建 render 草稿（同 CLI）                |
+| GET    | `/api/tasks`               | 任意          | 列表，参数同 `status`                     |
+| GET    | `/api/tasks/:id`           | 任意          | 详情                                      |
+| GET    | `/api/tasks/:id/log`       | 任意          | 日志分页                                  |
+| POST   | `/api/tasks/:id/confirm`   | **仅 cookie** | 草稿入队，绑定 `params_hash`              |
+| POST   | `/api/tasks/:id/reject`    | **仅 cookie** | 拒绝草稿                                  |
+| POST   | `/api/tasks/:id/cancel`    | 任意          | 取消                                      |
+| GET    | `/api/tasks/:id/verify`    | 任意          | 核验结果                                  |
+| GET    | `/api/tasks/:id/file`      | 任意          | 输出文件，支持 `Range`                    |
+| GET    | `/api/tasks/:id/thumbnail` | 任意          | 产物缩略图                                |
+| GET    | `/api/media/:id/file`      | 任意          | 源文件，支持 `Range`                      |
+| GET    | `/api/media/:id/thumbnail` | 任意          | 源缩略图                                  |
+| POST   | `/api/raw`                 | **仅 Bearer** | 透传 ffmpeg / ffprobe，审计               |
+| POST   | `/api/tmp/cleanup`         | 任意          | 清理临时文件                              |
+| GET    | `/api/events`              | cookie        | SSE                                       |
 
 约定：
 
@@ -773,26 +785,35 @@ probe → suggest → trial → status/wait → show（含 verify）
 
 每一步都是粗粒度调用，长任务立即返回 id。服务端不假设调用方会遵守顺序：未探测的源在 `trial` 阶段自动探测；未确认的草稿不会被队列拾取；`verify` 对不存在的结果直接报错而不是返回空表。
 
+### 5.8 ffmpeg 获取（一键安装）
+
+- 触发：界面设置 FFmpeg 组或 doctor 卡片在 `ffmpeg_missing` 时显示"获取 ffmpeg"；`POST /api/ffmpeg/install` 仅 cookie（人操作），同一时间只允许一个安装（并发请求返回 `state_conflict`）。
+- 流程：按平台选官方发布构建（Windows 用 gyan.dev essentials zip）→ 下载 zip 与官方 `.sha256` → 本地校验，不符则删除临时包并报 `ffmpeg_install_failed`（details.stage=`checksum`）→ 解压出 `ffmpeg.exe` 与 `ffprobe.exe` 写入 `<数据目录>/ffmpeg/bin/`（先 `.download` 临时名再原子 rename，替换旧版本时旧文件改名 `.old` 后删除）→ 写 `VERSION` 标记 → 自动清空设置中被占用的 ffmpeg 路径并强制重测 doctor。
+- 进度：`GET /api/ffmpeg/install` 返回 `{stage: idle|downloading|verifying|extracting|done|error, percent?, error?}`，前端 500ms 轮询；同一状态也可从 doctor 视图推断。
+- 源可达性失败（主源与镜像都失败）报 `ffmpeg_install_failed`（details.stage=`download`，含各源错误）；sha256 校验文件缺失按 `checksum` 处理。安装过程不阻塞其他 API。
+- 成功后 ffmpeg 解析顺序中的"数据目录 `ffmpeg/bin/`"立即生效（无需重启，`ffmpeg-path.ts` 每次解析）；BYO 语义不变：配置路径优先，一键获取只是让"没有 ffmpeg 的机器"变成可用。
+- 不做后台自动更新；已有安装时 doctor 只显示版本与"重新检测"，更新提示作为后续可选项。
+
 ## 6. 执行
 
 ### 6.1 编译器
 
 纯函数 `compile(params, media, caps, paths) → {argv, warnings}`，无 IO、无时钟、可单测。
 
-| 规则     | 行为                                                                 |
-| -------- | -------------------------------------------------------------------- |
-| 输出路径 | `output == input` 直接拒绝；未显式 `overwrite` 时目标存在即拒绝     |
-| 尺寸     | 奇数宽高按 `trunc(w*sar/2)*2` 修正并记 `dimensions_adjusted`         |
-| 旋转     | 显示旋转 90°/270° 时交换目标宽高，并插入 `-autorotate` 默认行为说明  |
-| 时间     | `trim.start_ms` / `trim.end_ms` 换算为输入侧 `-ss` / `-t`，不重编码前段 |
-| 视频     | 编码器、`-preset`、质量参数由能力快照决定；不支持的组合在编译期拒绝 |
-| 位深     | 目标 10-bit 而编码器不支持时降到 8-bit 并记 `bit_depth_reduced`      |
-| 色彩     | HDR 源且 `tonemap != none` 时插入 §4.3 滤镜链；否则透传元数据        |
+| 规则     | 行为                                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------------------- |
+| 输出路径 | `output == input` 直接拒绝；未显式 `overwrite` 时目标存在即拒绝                                                     |
+| 尺寸     | 奇数宽高按 `trunc(w*sar/2)*2` 修正并记 `dimensions_adjusted`                                                        |
+| 旋转     | 显示旋转 90°/270° 时交换目标宽高，并插入 `-autorotate` 默认行为说明                                                 |
+| 时间     | `trim.start_ms` / `trim.end_ms` 换算为输入侧 `-ss` / `-t`，不重编码前段                                             |
+| 视频     | 编码器、`-preset`、质量参数由能力快照决定；不支持的组合在编译期拒绝                                                 |
+| 位深     | 目标 10-bit 而编码器不支持时降到 8-bit 并记 `bit_depth_reduced`                                                     |
+| 色彩     | HDR 源且 `tonemap != none` 时插入 §4.3 滤镜链；否则透传元数据                                                       |
 | 音频     | 默认重编码为容器默认音频（mp4→aac，webm→opus）；`audio.mode=copy` 才复制；超出的轨道丢弃并记 `audio_tracks_dropped` |
-| 字幕     | `copy` / `none`；`copy` 仅 mkv                                      |
-| 容器     | `faststart` 只对 mp4 加 `-movflags +faststart`                       |
-| 目标体积 | 两遍：先 1080p/短样本估码率，再全片按目标码率编；容器不支持时降单遍  |
-| 路径     | 所有路径按 argv 数组直传，从不过 shell                               |
+| 字幕     | `copy` / `none`；`copy` 仅 mkv                                                                                      |
+| 容器     | `faststart` 只对 mp4 加 `-movflags +faststart`                                                                      |
+| 目标体积 | 两遍：先 1080p/短样本估码率，再全片按目标码率编；容器不支持时降单遍                                                 |
+| 路径     | 所有路径按 argv 数组直传，从不过 shell                                                                              |
 
 `argv[0]` 取自已解析的 `ffmpeg_path`，不是字面量 `"ffmpeg"`。展示用转义串只用于 UI 与 `show`，永不回灌执行。
 
@@ -821,12 +842,12 @@ trial 单任务 15 分钟，render 2 小时；超时等同取消，终态为 `fa
 
 ### 6.5 清理
 
-| 触发         | 范围                                                                 |
-| ------------ | -------------------------------------------------------------------- |
-| 启动         | 残留 `running` → `failed(interrupted)`；孤儿临时文件按 24 小时清理   |
-| retention    | 每组保留最新一条 `done` trial；其余超过 24 小时的非 pin 条目删除      |
-| 正常关闭     | 与启动同一函数                                                       |
-| 手动         | `POST /api/tmp/cleanup`，`retention` 或 `all`                         |
+| 触发         | 范围                                                                   |
+| ------------ | ---------------------------------------------------------------------- |
+| 启动         | 残留 `running` → `failed(interrupted)`；孤儿临时文件按 24 小时清理     |
+| retention    | 每组保留最新一条 `done` trial；其余超过 24 小时的非 pin 条目删除       |
+| 正常关闭     | 与启动同一函数                                                         |
+| 手动         | `POST /api/tmp/cleanup`，`retention` 或 `all`                          |
 | 永不自动清理 | `running` / `queued` 的文件、render 输出、被未完成草稿引用的产物、日志 |
 
 pin 有两个来源：被未完成 render 草稿引用的产物自动 pin；界面可手动 pin（字段 `pinned`，目标能力）。pin 的 trial 不参与自动清理，仍可手动删。
@@ -848,40 +869,41 @@ pin 有两个来源：被未完成 render 草稿引用的产物自动 pin；界�
 
 ### 7.1 错误码
 
-| code                     | 退出码 | HTTP | 含义                                       |
-| ------------------------ | ------ | ---- | ------------------------------------------ |
-| `parameter_invalid`      | 1      | 400  | 参数取值不合法或组合冲突                   |
-| `params_file_invalid`    | 1      | 400  | 参数文件非法                               |
-| `params_file_unreadable` | 1      | 400  | 参数文件不可读                             |
-| `input_unreadable`       | 1      | 400  | 源文件不存在、不可读或不是文件             |
-| `input_incomplete`       | 1      | 400  | 源缺少视频流或关键字段                     |
-| `output_exists`          | 1      | 409  | 未开启覆盖且目标已存在                     |
-| `output_is_input`        | 1      | 400  | 输出等于输入                               |
-| `output_not_writable`    | 1      | 400  | 输出目录不存在或不可写                     |
-| `not_found`              | 2      | 404  | 任务 / 媒体 / 预设 / 文件不存在            |
-| `state_conflict`         | 1      | 409  | 当前状态不允许该操作                       |
-| `params_changed`         | 1      | 409  | 确认时哈希与草稿不一致                     |
-| `media_changed`          | 1      | 409  | 源在任务创建后变化                         |
-| `human_only`             | 1      | 403  | 该操作只能由界面完成                       |
-| `unauthorized`           | 1      | 401  | 缺少或错误的 token / cookie，或 Origin 不符 |
-| `encoder_missing`        | 1      | 409  | 能力快照中编码器不可用                     |
-| `container_incompatible` | 1      | 400  | 容器不支持该编码或参数                     |
-| `filter_missing`         | 1      | 409  | 所需滤镜不可用（含 tonemap 链）            |
-| `hdr_unsupported`        | 1      | 400  | HDR 源在目标组合下无法保留也无法转码       |
-| `ffmpeg_missing`         | 1      | 409  | ffmpeg / ffprobe 缺失或不是同一构建        |
-| `ffmpeg_unsupported`     | 1      | 409  | ffmpeg 版本过低或缺少必需能力              |
-| `disk_full`              | 1      | 507  | 磁盘或临时空间不足                         |
-| `resource_exhausted`     | 1      | 503  | 并发或槽位不可用                           |
-| `ffmpeg_failed`          | 1      | 500  | ffmpeg 非零退出且未命中细分规则            |
-| `timeout`               | 4      | 504  | 超出时间预算（任务侧记为失败数据）         |
-| `interrupted`            | 1      | 409  | 服务重启导致中断                           |
-| `server_unreachable`     | 3      | 503  | CLI 连不上本机服务                         |
-| `port_in_use`            | 1      | 409  | 显式端口被占用                             |
-| `config_invalid`         | 1      | 409  | 配置文件不合法；启动时降级为警告           |
-| `fs_path_invalid`        | 1      | 400  | 路径不合法或越权                           |
-| `fs_not_directory`       | 1      | 400  | 目标不是目录                               |
-| `thumbnail_failed`       | 1      | 500  | 缩略图生成失败（列表场景降级为警告）       |
-| `unknown`                | 5      | 500  | 未分类内部错误或契约不匹配                 |
+| code                     | 退出码 | HTTP | 含义                                                              |
+| ------------------------ | ------ | ---- | ----------------------------------------------------------------- |
+| `parameter_invalid`      | 1      | 400  | 参数取值不合法或组合冲突                                          |
+| `params_file_invalid`    | 1      | 400  | 参数文件非法                                                      |
+| `params_file_unreadable` | 1      | 400  | 参数文件不可读                                                    |
+| `input_unreadable`       | 1      | 400  | 源文件不存在、不可读或不是文件                                    |
+| `input_incomplete`       | 1      | 400  | 源缺少视频流或关键字段                                            |
+| `output_exists`          | 1      | 409  | 未开启覆盖且目标已存在                                            |
+| `output_is_input`        | 1      | 400  | 输出等于输入                                                      |
+| `output_not_writable`    | 1      | 400  | 输出目录不存在或不可写                                            |
+| `not_found`              | 2      | 404  | 任务 / 媒体 / 预设 / 文件不存在                                   |
+| `state_conflict`         | 1      | 409  | 当前状态不允许该操作                                              |
+| `params_changed`         | 1      | 409  | 确认时哈希与草稿不一致                                            |
+| `media_changed`          | 1      | 409  | 源在任务创建后变化                                                |
+| `human_only`             | 1      | 403  | 该操作只能由界面完成                                              |
+| `unauthorized`           | 1      | 401  | 缺少或错误的 token / cookie，或 Origin 不符                       |
+| `encoder_missing`        | 1      | 409  | 能力快照中编码器不可用                                            |
+| `container_incompatible` | 1      | 400  | 容器不支持该编码或参数                                            |
+| `filter_missing`         | 1      | 409  | 所需滤镜不可用（含 tonemap 链）                                   |
+| `hdr_unsupported`        | 1      | 400  | HDR 源在目标组合下无法保留也无法转码                              |
+| `ffmpeg_missing`         | 1      | 409  | ffmpeg / ffprobe 缺失或不是同一构建                               |
+| `ffmpeg_install_failed`  | 1      | 502  | 一键获取失败（details.stage: download/checksum/extract/activate） |
+| `ffmpeg_unsupported`     | 1      | 409  | ffmpeg 版本过低或缺少必需能力                                     |
+| `disk_full`              | 1      | 507  | 磁盘或临时空间不足                                                |
+| `resource_exhausted`     | 1      | 503  | 并发或槽位不可用                                                  |
+| `ffmpeg_failed`          | 1      | 500  | ffmpeg 非零退出且未命中细分规则                                   |
+| `timeout`                | 4      | 504  | 超出时间预算（任务侧记为失败数据）                                |
+| `interrupted`            | 1      | 409  | 服务重启导致中断                                                  |
+| `server_unreachable`     | 3      | 503  | CLI 连不上本机服务                                                |
+| `port_in_use`            | 1      | 409  | 显式端口被占用                                                    |
+| `config_invalid`         | 1      | 409  | 配置文件不合法；启动时降级为警告                                  |
+| `fs_path_invalid`        | 1      | 400  | 路径不合法或越权                                                  |
+| `fs_not_directory`       | 1      | 400  | 目标不是目录                                                      |
+| `thumbnail_failed`       | 1      | 500  | 缩略图生成失败（列表场景降级为警告）                              |
+| `unknown`                | 5      | 500  | 未分类内部错误或契约不匹配                                        |
 
 退出码：`0` 成功；`1` 其余命令错误；`2` `not_found`；`3` `server_unreachable`；`4` `timeout`；`5` `unknown`。
 
@@ -891,21 +913,21 @@ pin 有两个来源：被未完成 render 草稿引用的产物自动 pin；界�
 
 ### 7.2 警告
 
-| code                    | 触发                                             |
-| ----------------------- | ------------------------------------------------ |
-| `hdr_tonemapped`        | HDR 源自动转 SDR                                 |
-| `hdr_tonemap_disabled`  | 显式 `tonemap:none`，HDR 元数据保留但显示可能异常 |
-| `dimensions_adjusted`   | 奇数尺寸修正                                     |
-| `bit_depth_reduced`     | 10-bit 请求降到 8-bit                            |
-| `two_pass_unsupported`  | 目标体积降为单遍（硬件编码器或容器不支持两遍）   |
-| `target_missed`         | 实际体积偏离目标超过 ±5%                         |
-| `output_unprobed`       | 产物探测失败，任务仍为 `done`                    |
-| `vfr_converted`         | VFR 源改为恒定帧率                               |
-| `audio_missing`         | 源没有音轨，交付为纯视频                         |
-| `audio_tracks_dropped`  | 音轨超出容器或策略上限被丢弃                     |
-| `subtitles_dropped`     | 字幕未被复制或烧录                               |
-| `metrics_unavailable`   | 度量超时或滤镜缺失                               |
-| `config_invalid`        | 配置被忽略或回退                                 |
+| code                         | 触发                                               |
+| ---------------------------- | -------------------------------------------------- |
+| `hdr_tonemapped`             | HDR 源自动转 SDR                                   |
+| `hdr_tonemap_disabled`       | 显式 `tonemap:none`，HDR 元数据保留但显示可能异常  |
+| `dimensions_adjusted`        | 奇数尺寸修正                                       |
+| `bit_depth_reduced`          | 10-bit 请求降到 8-bit                              |
+| `two_pass_unsupported`       | 目标体积降为单遍（硬件编码器或容器不支持两遍）     |
+| `target_missed`              | 实际体积偏离目标超过 ±5%                           |
+| `output_unprobed`            | 产物探测失败，任务仍为 `done`                      |
+| `vfr_converted`              | VFR 源改为恒定帧率                                 |
+| `audio_missing`              | 源没有音轨，交付为纯视频                           |
+| `audio_tracks_dropped`       | 音轨超出容器或策略上限被丢弃                       |
+| `subtitles_dropped`          | 字幕未被复制或烧录                                 |
+| `metrics_unavailable`        | 度量超时或滤镜缺失                                 |
+| `config_invalid`             | 配置被忽略或回退                                   |
 | `retried_after_interruption` | 旧版本遗留：重启后自动重试过；当前只展示，不再产生 |
 
 警告不改变终态；`done` + 警告是正常结果。界面与 `show` 必须显示全部警告，不静默吞掉。

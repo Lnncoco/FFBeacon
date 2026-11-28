@@ -8,8 +8,10 @@ import {
   API_PROBE_PATH,
   API_RENDER_PATH,
   API_SETTINGS_PATH,
+  API_SUGGEST_PATH,
   API_TASK_CONFIRM_PATH,
   API_TASK_FILE_PATH,
+  API_TASK_PIN_PATH,
   API_TASK_REJECT_PATH,
   API_TASK_THUMBNAIL_PATH,
   API_TASK_VERIFY_PATH,
@@ -44,8 +46,11 @@ import {
   type SettingsPatch,
   type SettingsUpdateData,
   type SettingsView,
+  type SuggestData,
+  type SuggestRequestInput,
   settingsUpdateDataSchema,
   settingsViewSchema,
+  suggestDataSchema,
   type TaskDetail,
   type TaskListData,
   type TaskLogData,
@@ -345,6 +350,21 @@ export async function verifyTask(id: string): Promise<VerifyData> {
   ).data;
 }
 
+/** Manual pin toggle (spec §6.5); a pinned artifact survives retention sweeps. */
+export async function pinTask(id: string, pinned: boolean): Promise<TaskDetail> {
+  return (
+    await request(API_TASK_PIN_PATH.replace(':id', encodeURIComponent(id)), taskDetailSchema, {
+      method: 'POST',
+      body: { pinned },
+    })
+  ).data;
+}
+
+/** Read-only candidate tiers with honest estimates (spec §5.2 `suggest`). */
+export async function fetchSuggest(body: SuggestRequestInput): Promise<SuggestData> {
+  return (await request(API_SUGGEST_PATH, suggestDataSchema, { method: 'POST', body })).data;
+}
+
 export function mediaFileUrl(mediaId: string): string {
   return API_MEDIA_FILE_PATH.replace(':id', encodeURIComponent(mediaId));
 }
@@ -370,6 +390,28 @@ export function toApiError(error: unknown): ApiError {
     error instanceof Error ? error.message : String(error),
     '重试一次；若仍失败，查看服务端控制台。',
   );
+}
+
+/** `details.fields` shape from a parameter_invalid error, when present. */
+export function apiFieldIssues(details: Record<string, unknown>): {
+  field: string;
+  reason: string;
+}[] {
+  const raw = details.fields;
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const issues: { field: string; reason: string }[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    if (typeof record.field === 'string' && typeof record.reason === 'string') {
+      issues.push({ field: record.field, reason: record.reason });
+    }
+  }
+  return issues;
 }
 
 function reloadForFreshSession(): void {

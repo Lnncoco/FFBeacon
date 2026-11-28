@@ -69,6 +69,8 @@ export const renderResponseSchema = z.strictObject({
   params_contract: z.number().int(),
   output: z.string().min(1),
   derived_from: z.string().nullable(),
+  /** The source trial's params hash, kept for audit (docs/spec.md §3.6). */
+  derived_params_hash: z.string().nullable(),
 });
 export type RenderResponse = z.infer<typeof renderResponseSchema>;
 

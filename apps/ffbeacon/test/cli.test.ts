@@ -59,10 +59,13 @@ describe('schema CLI', () => {
       'schema',
       'config',
       'doctor',
+      'guide',
       'probe',
+      'inspect',
       'status',
       'show',
       'presets',
+      'suggest',
       'trial',
       'render',
       'cancel',
@@ -71,7 +74,7 @@ describe('schema CLI', () => {
       'verify',
       'raw',
     ]);
-    expect(data.params_contract).toBe(1);
+    expect(data.params_contract).toBe(PARAMS_CONTRACT);
     for (const command of data.commands) {
       expect(command).toHaveProperty('writes');
       expect(command).toHaveProperty('executes');
@@ -227,6 +230,8 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
     pix_fmt: 'yuv420p',
     bit_depth: 8,
     hdr: false,
+    mastering_display: null,
+    max_cll: null,
     color: {
       primaries: 'bt709',
       transfer: 'bt709',
@@ -234,7 +239,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
       range: 'tv',
     },
     video_codec: 'h264',
-    audio: [{ codec: 'aac', channels: 2, sample_rate: 48000, language: 'eng' }],
+    audio: [{ codec: 'aac', channels: 2, sample_rate: 48000, bitrate: 128000, language: 'eng' }],
     subtitle_count: 0,
     container: 'mov,mp4,m4a,3gp,3g2,mj2',
     bitrate: 1_000_000,
@@ -306,7 +311,6 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
                   seq: 3,
                   kind: 'trial',
                   status: 'draft',
-                  attempt: 1,
                   terminal: false,
                   next_action: 'confirm',
                   group_id: 'g_1',
@@ -322,6 +326,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
                   created_by: 'cli',
                   created_at: '2026-11-19T00:00:00.000Z',
                   finished_at: null,
+                  pinned: false,
                 },
               ],
             }),
@@ -335,7 +340,6 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
                 seq: 3,
                 kind: 'trial',
                 status: 'draft',
-                attempt: 1,
                 terminal: false,
                 next_action: 'confirm',
                 group_id: 'g_1',
@@ -351,8 +355,10 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
                 created_by: 'cli',
                 created_at: '2026-11-19T00:00:00.000Z',
                 finished_at: null,
+                pinned: false,
               },
               media: null,
+              output_media: null,
               params: null,
               params_hash: null,
               params_contract: null,
@@ -369,6 +375,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
               output_path: null,
               overwrite: false,
               derived_from_task_id: null,
+              derived_params_hash: null,
             }),
           );
         }
@@ -903,6 +910,7 @@ describe('trial / cancel / log against FFBEACON_SERVER', () => {
               params_contract: 1,
               output: 'D:\\clips\\a.ffbeacon.mp4',
               derived_from: null,
+              derived_params_hash: null,
             }),
             { status: 201 },
           );
@@ -1119,5 +1127,41 @@ describe('trial / cancel / log against FFBEACON_SERVER', () => {
     expect(genericEnvelopeSchema.parse(JSON.parse(invalid.stdout)).error?.code).toBe(
       'parameter_invalid',
     );
+  });
+});
+
+describe('guide CLI', () => {
+  test('prints every embedded section by default', () => {
+    const result = runCli(['guide']);
+    expect(result.exitCode).toBe(0);
+    for (const section of [
+      'codecs',
+      'quality',
+      'speed',
+      'containers',
+      'hdr',
+      'audio',
+      'subtitles',
+      'troubleshooting',
+    ]) {
+      expect(result.stdout).toContain(`# ffmpeg guide: ${section}`);
+    }
+  });
+
+  test('--section filters, is repeatable, and JSON mode wraps the content', () => {
+    const result = runCli(['guide', '--section', 'hdr', '--section', 'speed', '--json']);
+    expect(result.exitCode).toBe(0);
+    const envelope = genericEnvelopeSchema.parse(JSON.parse(result.stdout));
+    expect(envelope.ok).toBe(true);
+    const data = envelope.data as { sections: Record<string, string> };
+    expect(Object.keys(data.sections)).toEqual(['hdr', 'speed']);
+    expect(data.sections.hdr).toContain('HDR');
+  });
+
+  test('an unknown section exits 1 with parameter_invalid', () => {
+    const result = runCli(['guide', '--section', 'made_up', '--json']);
+    expect(result.exitCode).toBe(1);
+    const envelope = genericEnvelopeSchema.parse(JSON.parse(result.stdout));
+    expect(envelope.error?.code).toBe('parameter_invalid');
   });
 });

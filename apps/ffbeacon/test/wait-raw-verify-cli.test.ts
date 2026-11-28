@@ -35,7 +35,6 @@ function summary(id: string, status: TaskSummary['status']): TaskSummary {
     seq: 1,
     kind: 'trial',
     status,
-    attempt: 1,
     terminal,
     next_action: status === 'draft' ? 'confirm' : terminal ? null : 'wait',
     group_id: 'g_1',
@@ -51,6 +50,7 @@ function summary(id: string, status: TaskSummary['status']): TaskSummary {
     created_by: 'cli',
     created_at: '2026-11-19T00:00:00.000Z',
     finished_at: null,
+    pinned: false,
   };
 }
 
@@ -126,9 +126,11 @@ function detail(summaryValue: TaskSummary): unknown {
   return {
     summary: summaryValue,
     media: null,
+    output_media: null,
     params: null,
     params_hash: null,
     params_contract: null,
+    derived_params_hash: null,
     build: { created: null, runner: null },
     compiled: null,
     argv: [],
@@ -213,7 +215,7 @@ function stubServer(state: StubState) {
             checks: [
               {
                 name: 'encoder',
-                ok: state.passed,
+                severity: state.passed ? 'pass' : 'fail',
                 expected: 'h264',
                 actual: state.passed ? 'h264' : 'hevc',
               },

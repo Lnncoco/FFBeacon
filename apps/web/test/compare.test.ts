@@ -17,6 +17,7 @@ const params = {
     resolution: '1080p',
     fps: 30,
     pixel_format: 'yuv420p',
+    tonemap: 'auto',
     advanced: {},
   },
   audio: { mode: 'encode', codec: 'aac', bitrate: 128000 },
@@ -24,6 +25,7 @@ const params = {
   faststart: true,
   subtitles: 'none',
   trim: { start_ms: 0, end_ms: null },
+  target_size_mb: null,
 };
 
 function entry(overrides: Partial<CompareEntry> = {}): CompareEntry {
@@ -61,11 +63,14 @@ function detail(overrides: Partial<TaskDetail> = {}): TaskDetail {
       created_by: 'cli',
       created_at: '2026-01-01T00:00:00.000Z',
       finished_at: '2026-01-01T00:01:00.000Z',
+      pinned: false,
     },
     media: null,
+    output_media: null,
     params,
     params_hash: 'a'.repeat(64),
     params_contract: 1,
+    derived_params_hash: null,
     compiled: null,
     argv: [],
     metrics: {
@@ -74,6 +79,7 @@ function detail(overrides: Partial<TaskDetail> = {}): TaskDetail {
       ssim: 0.98,
       psnr: 44.5,
       reference: {},
+      target_hit: null,
       measured_at: '2026-01-01T00:01:00.000Z',
     },
     warnings: [],

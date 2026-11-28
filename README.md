@@ -4,7 +4,7 @@
 
 ## 状态
 
-试编码闭环已可用：单二进制、Hono 服务、SQLite、probe / doctor / trial / render / confirm / verify / raw，以及网页队列、对比与日志。未接入：`inspect`、`suggest`、HDR tonemap、目标体积、MCP。能力清单以 [docs/plan.md](docs/plan.md) 为准。
+试编码与交付闭环已可用：单二进制、Hono 服务、SQLite、probe / doctor / trial / render / confirm / verify / raw，以及网页队列、对比与日志。M2/M3 能力已接入：`inspect`、`guide`、`suggest`（界面"自动三档"与 `trial --auto`）、HDR tonemap、目标体积两遍、from-trial 重算、产物事实入库、pin、`--metrics` 开关。未接入：MCP。能力清单以 [docs/plan.md](docs/plan.md) 为准。
 
 ## 它做什么
 
@@ -18,10 +18,11 @@ AI 与界面共用同一份任务表：AI 创建的任务出现在同一个队�
 
 ## 运行形态
 
-发布物是一个自带 Bun 运行时的 `ffbeacon.exe`（约 115 MB），双击即启动服务并打开浏览器。ffmpeg 外置：缺失时由 `doctor` 明确列出，用户自行安装；FFBeacon 不代下载。不需要安装 Bun 或 Node。
+发布物是一个自带 Bun 运行时的 `ffbeacon.exe`（约 112 MB），双击即启动服务并打开窗口。ffmpeg 外置：缺失时由 `doctor` 明确列出，可在界面一键获取安装到数据目录，或自行放置（BYO 优先）。不需要安装 Bun 或 Node。
 
 ## 文档
 
+- [STATE.md](STATE.md) — 会话交接（当前做到哪，每轮重写）
 - [docs/README.md](docs/README.md) — 文档地图与权威规则
 - [docs/design.md](docs/design.md) — 设计（先读这个）
 - [docs/spec.md](docs/spec.md) — 唯一规范契约

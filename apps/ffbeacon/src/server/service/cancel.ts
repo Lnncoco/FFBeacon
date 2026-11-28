@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
-import { rmSync } from 'node:fs';
 import type { CancelData } from '@ffbeacon/contract';
 import { AppError } from '../errors';
+import { removePartialOutput } from '../paths';
 import { cancelTaskRow, getTaskById, type TaskRow } from '../repo/tasks';
 import type { TaskRunner } from '../runner';
 import type { EventBus } from '../sse';
@@ -64,22 +64,11 @@ export function cancelTasks(db: Database, ids: string[], runtime: CancelRuntime 
     const running = runtime.runner?.requestCancel(row.id) ?? false;
     if (!running) {
       // No live process here (queued, or the runner already exited): remove a
-      // stale partial file so the temp directory stays trustworthy.
-      removeOutput(row.output_path);
+      // stale partial file. The final deliverable is never touched.
+      removePartialOutput(row.output_path, row.id);
     }
     canceled.push({ id: updated.id, status: 'canceled' });
   }
 
   return { tasks: canceled };
-}
-
-function removeOutput(path: string | null): void {
-  if (!path) {
-    return;
-  }
-  try {
-    rmSync(path, { force: true });
-  } catch {
-    // A locked file is re-checked by the boot cleanup.
-  }
 }

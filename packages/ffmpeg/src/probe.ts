@@ -17,6 +17,7 @@ export interface MediaAudioFacts {
   codec: string | null;
   channels: number | null;
   sample_rate: number | null;
+  bitrate: number | null;
   language: string | null;
 }
 
@@ -36,6 +37,8 @@ export interface MediaFacts {
   bit_depth: number | null;
   hdr: boolean;
   color: MediaColorFacts;
+  mastering_display: string | null;
+  max_cll: number | null;
   video_codec: string | null;
   audio: MediaAudioFacts[];
   subtitle_count: number;
@@ -85,7 +88,9 @@ export function parseProbeJson(input: unknown): ProbeParseResult {
   const fps = parseRate(video?.r_frame_rate);
   const avgFps = parseRate(video?.avg_frame_rate);
   const pixFmt = text(video?.pix_fmt);
+  const bitDepth = inferBitDepth(pixFmt);
   const color = colorFacts(video);
+  const hdrSideData = hdrSideFacts(video);
   const durationMs = formatDurationMs(format, video);
 
   const facts: MediaFacts = {
@@ -101,14 +106,17 @@ export function parseProbeJson(input: unknown): ProbeParseResult {
     avg_fps: avgFps,
     vfr: detectVfr(fps, avgFps),
     pix_fmt: pixFmt,
-    bit_depth: inferBitDepth(pixFmt),
-    hdr: detectHdr(video, color),
+    bit_depth: bitDepth,
+    hdr: detectHdr(color, bitDepth),
     color,
+    mastering_display: hdrSideData.mastering,
+    max_cll: hdrSideData.max_cll,
     video_codec: video ? text(video.codec_name) : null,
     audio: audioStreams.map((stream) => ({
       codec: text(stream.codec_name),
       channels: positiveInt(stream.channels),
       sample_rate: positiveInt(stream.sample_rate),
+      bitrate: nonNegativeInt(stream.bit_rate),
       language: text(tagsOf(stream).language),
     })),
     subtitle_count: streams.filter((stream) => text(stream.codec_type) === 'subtitle').length,
@@ -235,22 +243,97 @@ function colorFacts(video: Record<string, unknown> | undefined): MediaColorFacts
   };
 }
 
-function detectHdr(video: Record<string, unknown> | undefined, color: MediaColorFacts): boolean {
+function detectHdr(color: MediaColorFacts, bitDepth: number | null): boolean {
   const transfer = color.transfer?.toLowerCase() ?? '';
   if (transfer === PQ_TRANSFER || transfer === HLG_TRANSFER) {
     return true;
   }
+  // docs/spec.md §4.3: BT.2020 counts as HDR only at 10-bit or deeper.
   const colorTokens = [color.primaries, color.matrix];
-  if (colorTokens.some((token) => token?.toLowerCase().includes('bt2020'))) {
-    return true;
-  }
-  // Mastering-display / content-light side data is itself an HDR signal even
-  // when ffprobe omits the colour tags.
+  return (
+    bitDepth !== null &&
+    bitDepth >= 10 &&
+    colorTokens.some((token) => token?.toLowerCase().includes('bt2020'))
+  );
+}
+
+interface HdrSideFacts {
+  present: boolean;
+  /** Compact mastering summary, e.g. `bt2020 (L:1000,0.0001)`. */
+  mastering: string | null;
+  /** `MaxCLL` in nits from the content-light-level side data. */
+  max_cll: number | null;
+}
+
+function hdrSideFacts(video: Record<string, unknown> | undefined): HdrSideFacts {
   const sideData = video && Array.isArray(video.side_data_list) ? video.side_data_list : [];
-  return sideData.some((item) => {
-    const type = text(asRecord(item)?.side_data_type)?.toLowerCase() ?? '';
-    return type.includes('mastering display') || type.includes('content light level');
-  });
+  let mastering: string | null = null;
+  let maxCll: number | null = null;
+  for (const item of sideData) {
+    const record = asRecord(item);
+    if (!record) {
+      continue;
+    }
+    const type = text(record.side_data_type)?.toLowerCase() ?? '';
+    if (type.includes('mastering display') && mastering === null) {
+      mastering = summarizeMastering(record);
+    }
+    if (type.includes('content light level') && maxCll === null) {
+      maxCll = nonNegativeInt(record.max_content);
+    }
+  }
+  return { present: mastering !== null || maxCll !== null, mastering, max_cll: maxCll };
+}
+
+/**
+ * Reduces the mastering-display side data to one readable string: the
+ * primaries family implied by the RGB/white-point coordinates plus the peak
+ * luminance. The facts only need a stable summary for humans.
+ */
+function summarizeMastering(record: Record<string, unknown>): string | null {
+  const maxLuminance = text(record.max_luminance);
+  const parts: string[] = [];
+  const primaries = primariesFamily(record);
+  if (primaries !== null) {
+    parts.push(primaries);
+  }
+  if (maxLuminance !== null) {
+    parts.push(`L:${trimNumber(maxLuminance)} nits`);
+  }
+  if (parts.length === 0) {
+    return null;
+  }
+  return parts.join(', ');
+}
+
+/** `1000.000000` -> `1000`; keeps other values readable without precision loss. */
+function trimNumber(raw: string): string {
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? String(parsed) : raw;
+}
+
+/**
+ * BT.2020 mastering coordinates put red near (0.708, 0.292) and the white
+ * point near (0.3127, 0.329); DCI-P3 sits near (0.680, 0.320). Anything else
+ * is reported by its raw coordinates.
+ */
+function primariesFamily(record: Record<string, unknown>): string | null {
+  const redX = Number(text(record.red_x) ?? NaN);
+  const redY = Number(text(record.red_y) ?? NaN);
+  const whiteX = Number(text(record.white_point_x) ?? NaN);
+  const whiteY = Number(text(record.white_point_y) ?? NaN);
+  if (Number.isFinite(redX) && Number.isFinite(redY)) {
+    if (Math.abs(redX - 0.708) < 0.01 && Math.abs(redY - 0.292) < 0.01) {
+      return 'bt2020';
+    }
+    if (Math.abs(redX - 0.68) < 0.01 && Math.abs(redY - 0.32) < 0.01) {
+      return 'dci-p3';
+    }
+  }
+  if (Number.isFinite(whiteX) && Number.isFinite(whiteY)) {
+    return `wp:${trimNumber(String(whiteX))},${trimNumber(String(whiteY))}`;
+  }
+  return null;
 }
 
 function formatDurationMs(

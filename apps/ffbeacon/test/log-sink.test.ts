@@ -29,23 +29,6 @@ describe('bounded task log', () => {
     expect(statSync(path).size).toBeLessThan(2048);
   });
 
-  test('a retry appends a new header instead of erasing the first attempt', async () => {
-    const root = tempDir('ffbeacon-logsink-append-');
-    const path = join(root, 't_retry.log');
-    const first = openTaskLog(path, ['HEADER attempt 1']);
-    first.write(new TextEncoder().encode('first attempt output\n'));
-    await first.end();
-
-    const second = openTaskLog(path, ['HEADER attempt 2'], { append: true });
-    second.write(new TextEncoder().encode('second attempt output\n'));
-    await second.end();
-
-    const text = readFileSync(path, 'utf8');
-    expect(text.indexOf('HEADER attempt 1')).toBeLessThan(text.indexOf('first attempt output'));
-    expect(text.indexOf('first attempt output')).toBeLessThan(text.indexOf('HEADER attempt 2'));
-    expect(text).toContain('second attempt output');
-  });
-
   test('a body that fits in the head plus tail has no truncation marker', async () => {
     const root = tempDir('ffbeacon-logsink-small-');
     const path = join(root, 't_small.log');

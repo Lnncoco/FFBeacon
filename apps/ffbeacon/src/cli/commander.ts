@@ -1,7 +1,7 @@
 import { APP_VERSION, COMMAND_SPECS, type CommandArg, GLOBAL_ARGS } from '@ffbeacon/contract';
 import { Command, InvalidArgumentError, Option } from 'commander';
-import { isJsonOutput, logError, writeJsonError } from '../stdio';
 import { AppError } from '../server/errors';
+import { isJsonOutput, logError, writeJsonError } from '../stdio';
 import { type CommandAction, type CommandInvocation, fail } from './actions';
 
 /**
@@ -104,6 +104,12 @@ function addArgument(command: Command, arg: CommandArg): void {
   const parser = parserFor(arg);
   if (parser) {
     option.argParser(parser);
+  } else if (arg.repeatable && arg.value !== 'boolean') {
+    // Repeatable string options accumulate; `opts()` yields string | string[].
+    option.argParser((value: string, previous: unknown) => [
+      ...((previous as string[] | undefined) ?? []),
+      value,
+    ]);
   }
   command.addOption(option);
 }

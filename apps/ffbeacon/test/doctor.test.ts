@@ -32,6 +32,8 @@ const FILTERS_TEXT = [
   ' .. scale            V->V       Scale the input video size.',
   ' .. setsar           V->V       Set the pixel sample aspect ratio.',
   ' ... fps              V->V       Force constant frame rate.',
+  ' .. zscale           V->V       Apply a resize algorithm to the video.',
+  ' .. tonemap          V->V       Tone map colors to different colorspace.',
 ].join('\n');
 
 const HWACCELS_TEXT = ['Hardware acceleration methods:', 'cuda', 'qsv'].join('\n');
@@ -133,6 +135,8 @@ describe('doctor probe and cache', () => {
       { name: 'scale', present: true },
       { name: 'setsar', present: true },
       { name: 'fps', present: true },
+      { name: 'zscale', present: true },
+      { name: 'tonemap', present: true },
     ]);
 
     // The three list probes plus one trial per present encoder (x264, nvenc).
@@ -182,7 +186,7 @@ describe('doctor probe and cache', () => {
     expect(snapshot).toMatchObject({
       digest: first.capability_digest,
       encoders: { libx264: true, h264_nvenc: true },
-      filters: { scale: true, setsar: true, fps: true },
+      filters: { scale: true, setsar: true, fps: true, zscale: true, tonemap: true },
     });
 
     nowMs += DOCTOR_TTL_MS + 1;
@@ -268,7 +272,13 @@ describe('doctor output parsers', () => {
   test('parses encoders, filters and hwaccels from ffmpeg listings', () => {
     expect([...parseEncoders(ENCODERS_TEXT)].sort()).toEqual(['aac', 'h264_nvenc', 'libx264']);
     expect(parseEncoders(ENCODERS_TEXT).has('=')).toBe(false);
-    expect([...parseFilters(FILTERS_TEXT)].sort()).toEqual(['fps', 'scale', 'setsar']);
+    expect([...parseFilters(FILTERS_TEXT)].sort()).toEqual([
+      'fps',
+      'scale',
+      'setsar',
+      'tonemap',
+      'zscale',
+    ]);
     expect(parseFilters(FILTERS_TEXT).has('=')).toBe(false);
     expect(parseHwaccels(HWACCELS_TEXT)).toEqual(['cuda', 'qsv']);
     expect(parseHwaccels('Hardware acceleration methods:\n\n')).toEqual([]);

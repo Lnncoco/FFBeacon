@@ -17,8 +17,9 @@ export const CONTAINER_VIDEO_CODECS: Record<Container, readonly VideoCodec[]> = 
   webm: ['vp9', 'av1'],
 };
 
-/** Filters every trial may need; `doctor` reports each one explicitly. */
-export const REQUIRED_FILTERS = ['scale', 'setsar', 'fps'] as const;
+/** Filters every trial may need; `doctor` reports each one explicitly.
+ *  `zscale` / `tonemap` are the HDR chain (docs/ffmpeg.md §4.4). */
+export const REQUIRED_FILTERS = ['scale', 'setsar', 'fps', 'zscale', 'tonemap'] as const;
 
 export type QualityMode = 'standard' | 'nvenc' | 'amf';
 

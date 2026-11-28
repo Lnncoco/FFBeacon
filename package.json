@@ -11,7 +11,7 @@
     "dev": "bun run scripts/dev.ts",
     "dev:web": "bun run --cwd apps/web dev",
     "dev:server": "bun run --cwd apps/ffbeacon dev",
-    "build:web": "bun run --cwd apps/web build && bun run scripts/copy-web.ts",
+    "build:web": "bun run --cwd apps/web build && bun run scripts/copy-web.ts && bun run scripts/generate-guide.ts",
     "build:exe": "bun run build:web && bun run --cwd apps/ffbeacon build",
     "start": "bun run --cwd apps/ffbeacon start",
     "test": "bun test",

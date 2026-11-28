@@ -110,6 +110,8 @@ export const sampleFacts: MediaFacts = {
   pix_fmt: 'yuv420p',
   bit_depth: 8,
   hdr: false,
+  mastering_display: null,
+  max_cll: null,
   color: {
     primaries: 'bt709',
     transfer: 'bt709',
@@ -117,7 +119,7 @@ export const sampleFacts: MediaFacts = {
     range: 'tv',
   },
   video_codec: 'h264',
-  audio: [{ codec: 'aac', channels: 2, sample_rate: 48000, language: 'eng' }],
+  audio: [{ codec: 'aac', channels: 2, sample_rate: 48000, bitrate: 128000, language: 'eng' }],
   subtitle_count: 0,
   container: 'mov,mp4,m4a,3gp,3g2,mj2',
   bitrate: 1_000_000,
@@ -137,6 +139,7 @@ export function insertTestMedia(harness: Harness, overrides: Partial<MediaWrite>
     probed_at: '2026-11-19T00:00:00.000Z',
     created_at: '2026-11-19T00:00:00.000Z',
     ...overrides,
+    kind: overrides.kind ?? 'source',
   };
   insertMedia(harness.ctx.db, 1, write);
   return write;

@@ -30,8 +30,9 @@ import {
 import type { EventBus } from '../sse';
 import { expandOrThrow, paramsHashFor } from './params';
 import type { ProbeIo } from './probe';
+import { resolveMedia } from './resolve-media';
 import { publishTask } from './task-events';
-import { resolveMedia, resolvePreset } from './trial';
+import { resolvePreset } from './trial';
 
 export interface RenderRuntime {
   dataDir: string;
@@ -72,17 +73,18 @@ export async function createRenderDraft(
     : expandRequestParams(db, request, facts);
   const paramsHash = paramsHashFor(params);
   const sourcePath = media.path;
+  const taskId = `t_${randomId(14)}`;
 
   const output = request.output
     ? resolveRequestedOutput(request.output)
     : defaultOutputPath(sourcePath, params.container, runtime.outputDir ?? null);
   assertOutputUsable(output, media, request.overwrite);
 
-  const compiled = compileRender(media, facts, params, output, runtime);
+  const compiled = compileRender(media, facts, params, output, runtime, taskId);
   const groupId = request.group ?? trial?.row.group_id ?? `g_${randomId(12)}`;
-  const taskId = `t_${randomId(14)}`;
   const createdAt = new Date(now()).toISOString();
   mkdirSync(dataPaths(runtime.dataDir).logsDir, { recursive: true });
+  mkdirSync(dataPaths(runtime.dataDir).tmpDir, { recursive: true });
 
   const row = withWriteTx(db, (seq) =>
     insertRenderTask(db, seq, {
@@ -99,6 +101,7 @@ export async function createRenderDraft(
       argv_json: JSON.stringify(compiled.argv),
       warnings_json: JSON.stringify(compiled.warnings),
       derived_from_task_id: trial?.row.id ?? null,
+      derived_params_hash: trial?.row.params_hash ?? null,
       log_path: join(dataPaths(runtime.dataDir).logsDir, `${taskId}.log`),
       created_by: request.created_by,
       created_at: createdAt,
@@ -115,6 +118,7 @@ export async function createRenderDraft(
     params_contract: PARAMS_CONTRACT,
     output,
     derived_from: trial?.row.id ?? null,
+    derived_params_hash: trial?.row.params_hash ?? null,
   };
 }
 
@@ -167,7 +171,7 @@ export function confirmRenderDraft(
   const output = request.output ? resolveRequestedOutput(request.output) : requireStoredOutput(row);
   const overwrite = request.overwrite ?? row.overwrite === 1;
   assertOutputUsable(output, media, overwrite);
-  const compiled = compileRender(media, facts, params, output, runtime);
+  const compiled = compileRender(media, facts, params, output, runtime, id);
 
   const confirmed = confirmDraftTask(db, id, {
     params_hash: request.params_hash,
@@ -282,7 +286,7 @@ function expandRequestParams(
   } else {
     input = request.params as ParamsInput;
   }
-  return expandOrThrow(input, { duration_ms: facts.duration_ms });
+  return expandOrThrow(input, { duration_ms: facts.duration_ms, facts });
 }
 
 function expandTrialParams(row: TaskRow, facts: MediaFacts): ExpandedParams {
@@ -295,7 +299,7 @@ function expandTrialParams(row: TaskRow, facts: MediaFacts): ExpandedParams {
       { reason: 'trial_params_missing' },
     );
   }
-  return expandOrThrow(stored, { duration_ms: facts.duration_ms });
+  return expandOrThrow(stored, { duration_ms: facts.duration_ms, facts });
 }
 
 function expandStoredParams(row: TaskRow, facts: MediaFacts): ExpandedParams {
@@ -308,7 +312,7 @@ function expandStoredParams(row: TaskRow, facts: MediaFacts): ExpandedParams {
       { reason: 'draft_params_missing' },
     );
   }
-  return expandOrThrow(stored, { duration_ms: facts.duration_ms });
+  return expandOrThrow(stored, { duration_ms: facts.duration_ms, facts });
 }
 
 function parseObject(text: string | null): Record<string, unknown> | null {
@@ -331,6 +335,7 @@ function compileRender(
   params: ExpandedParams,
   outputPath: string,
   runtime: RenderRuntime,
+  taskId: string,
 ): { argv: string[]; metaJson: string; warnings: unknown[] } {
   const ffmpegPath = runtime.ffmpeg.path;
   if (ffmpegPath === null) {
@@ -349,6 +354,7 @@ function compileRender(
     ffmpegPath,
     ffmpegVersion: runtime.ffmpeg.version,
     capabilities: runtime.capabilities ?? null,
+    passlogBase: join(dataPaths(runtime.dataDir).tmpDir, taskId),
   });
   if (!compiled.ok) {
     throw new AppError(

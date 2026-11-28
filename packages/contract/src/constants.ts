@@ -7,12 +7,14 @@
  * `DB_SCHEMA_VERSION` tracks the local SQLite schema.
  */
 export const ENVELOPE_SCHEMA_VERSION = 1 as const;
-export const PARAMS_CONTRACT = 1 as const;
+/** v2: `video.tonemap` and `target_size_mb` (docs/spec.md §4.2, §4.5). */
+export const PARAMS_CONTRACT = 2 as const;
 /**
- * Local SQLite schema. v2 added media/tasks, v3 adds the presets table and the
- * built-in seed rows (interface.md §3, design.md §5).
+ * Local SQLite schema. v2 added media/tasks, v3 the presets table, v4 run
+ * identity, v5 pinned / output_media_id / derived_params_hash and media.kind
+ * (docs/spec.md §3).
  */
-export const DB_SCHEMA_VERSION = 4 as const;
+export const DB_SCHEMA_VERSION = 5 as const;
 
 export const APP_VERSION = '0.2.0';
 export const DEFAULT_PORT = 7701;
@@ -27,10 +29,13 @@ export const API_MEDIA_FILE_PATH = '/api/media/:id/file';
 export const API_MEDIA_THUMBNAIL_PATH = '/api/media/:id/thumbnail';
 export const API_TRIAL_PATH = '/api/trial';
 export const API_TRIAL_PREVIEW_PATH = '/api/trial/preview';
+export const API_SUGGEST_PATH = '/api/suggest';
+export const API_INSPECT_PATH = '/api/inspect';
 export const API_RENDER_PATH = '/api/render';
 export const API_TASK_CONFIRM_PATH = '/api/tasks/:id/confirm';
 export const API_TASK_REJECT_PATH = '/api/tasks/:id/reject';
 export const API_TASK_CANCEL_PATH = '/api/tasks/:id/cancel';
+export const API_TASK_PIN_PATH = '/api/tasks/:id/pin';
 export const API_TASK_LOG_PATH = '/api/tasks/:id/log';
 export const API_TASK_FILE_PATH = '/api/tasks/:id/file';
 export const API_TASK_THUMBNAIL_PATH = '/api/tasks/:id/thumbnail';
@@ -48,5 +53,3 @@ export const DEFAULT_TASK_LIMIT = 200;
 export const MAX_TASK_LIMIT = 1000;
 /** One directory listing stops here; `FsData.truncated` tells the UI. */
 export const FS_ENTRY_LIMIT = 1000;
-/** A task interrupted by a server restart is retried up to this attempt. */
-export const MAX_TASK_ATTEMPTS = 3;

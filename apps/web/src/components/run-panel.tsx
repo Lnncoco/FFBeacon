@@ -1,11 +1,11 @@
-import { MAX_TASK_ATTEMPTS, type PublicInfoData, type TaskSummary } from '@ffbeacon/contract';
+import type { PublicInfoData, TaskSummary } from '@ffbeacon/contract';
 import { ArrowRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
 import type { TaskStream } from '../lib/useTaskStream';
-import { formatBytes, formatDuration } from './source-panel';
 import { Pill } from './layout';
+import { formatBytes, formatDuration } from './source-panel';
 
 interface RunPanelProps {
   tasks: TaskSummary[];
@@ -73,7 +73,6 @@ export function RunPanel({ tasks, counts, status, stale, onOpen, onNew }: RunPan
               {running.output_bytes === null
                 ? ''
                 : ` · 已写入 ${formatBytes(running.output_bytes)}`}
-              {running.attempt > 1 ? ` · 自动重试 ${running.attempt}/${MAX_TASK_ATTEMPTS}` : ''}
             </p>
           </>
         ),

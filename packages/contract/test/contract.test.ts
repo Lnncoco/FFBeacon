@@ -104,10 +104,13 @@ describe('command registry', () => {
       'schema',
       'config',
       'doctor',
+      'guide',
       'probe',
+      'inspect',
       'status',
       'show',
       'presets',
+      'suggest',
       'trial',
       'render',
       'cancel',
@@ -190,7 +193,7 @@ describe('command registry', () => {
       schema: ENVELOPE_SCHEMA_VERSION,
       params_contract: PARAMS_CONTRACT,
     });
-    expect(all?.commands).toHaveLength(16);
+    expect(all?.commands).toHaveLength(19);
     expect(all?.global_args.map((arg) => arg.name)).toEqual(['json']);
 
     const one = buildSchemaData('info');
@@ -298,8 +301,10 @@ const sampleFacts = {
     matrix: null,
     range: null,
   },
+  mastering_display: null,
+  max_cll: null,
   video_codec: 'hevc',
-  audio: [{ codec: 'aac', channels: 2, sample_rate: 48000, language: 'eng' }],
+  audio: [{ codec: 'aac', channels: 2, sample_rate: 48000, bitrate: 128000, language: 'eng' }],
   subtitle_count: 1,
   container: 'mov,mp4,m4a,3gp,3g2,mj2',
   bitrate: 1200000,
@@ -312,7 +317,6 @@ function sampleSummary(overrides: Record<string, unknown> = {}) {
     seq: 12,
     kind: 'trial',
     status: 'running',
-    attempt: 1,
     terminal: false,
     next_action: 'wait',
     group_id: 'g_1',
@@ -328,6 +332,7 @@ function sampleSummary(overrides: Record<string, unknown> = {}) {
     created_by: 'cli',
     created_at: '2026-11-19T00:00:00.000Z',
     finished_at: null,
+    pinned: false,
   };
   return { ...summary, ...overrides };
 }
@@ -419,9 +424,11 @@ describe('task read model (interface.md §4.7)', () => {
     const detail = {
       summary,
       media: null,
+      output_media: null,
       params: null,
       params_hash: null,
       params_contract: null,
+      derived_params_hash: null,
       build: { created: null, runner: null },
       compiled: null,
       argv: [],
@@ -450,9 +457,11 @@ describe('task read model (interface.md §4.7)', () => {
         fingerprint_sha256: 'abc',
         facts: sampleFacts,
       },
+      output_media: null,
       params: { video: { codec: 'h264' } },
       params_hash: 'hash',
       params_contract: 1,
+      derived_params_hash: null,
       build: {
         created: { version: '0.2.0', commit: 'e2205f4', boot_id: 'boot-1' },
         runner: { version: '0.2.0', commit: 'e2205f4', boot_id: 'boot-2' },
@@ -477,6 +486,7 @@ describe('task read model (interface.md §4.7)', () => {
         ssim: null,
         psnr: null,
         reference: {},
+        target_hit: null,
         measured_at: null,
       },
       warnings: [{ code: 'vfr_converted', message: 'converted' }],
@@ -609,10 +619,15 @@ describe('wait / raw / verify contracts', () => {
       size_ratio: 0.5,
       passed: false,
       checks: [
-        { name: 'encoder' as const, ok: null, expected: null, actual: 'h264' },
+        {
+          name: 'encoder' as const,
+          severity: 'not_applicable' as const,
+          expected: null,
+          actual: 'h264',
+        },
         {
           name: 'faststart' as const,
-          ok: false,
+          severity: 'fail' as const,
           expected: 'moov before mdat',
           actual: 'mdat before moov',
         },
@@ -620,7 +635,16 @@ describe('wait / raw / verify contracts', () => {
     };
     expect(verifyDataSchema.parse(data)).toEqual(data);
     expect(
-      verifyDataSchema.safeParse({ ...data, checks: [{ name: 'made_up', ok: true }] }).success,
+      verifyDataSchema.safeParse({
+        ...data,
+        checks: [{ name: 'made_up', severity: 'pass' }],
+      }).success,
+    ).toBe(false);
+    expect(
+      verifyDataSchema.safeParse({
+        ...data,
+        checks: [{ name: 'encoder', severity: 'maybe' }],
+      }).success,
     ).toBe(false);
   });
 });

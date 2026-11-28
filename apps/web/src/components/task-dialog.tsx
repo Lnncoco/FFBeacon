@@ -30,6 +30,7 @@ import {
   fetchTask,
   fetchTaskLog,
   listTasksByGroup,
+  pinTask,
   rejectTask,
   taskFileUrl,
   taskThumbnailUrl,
@@ -38,8 +39,8 @@ import {
 } from '../lib/api';
 import { filterKeyLines } from '../lib/taskLog';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
-import { formatBytes } from './source-panel';
 import { Dot, Field, Panel, Pill } from './layout';
+import { formatBytes } from './source-panel';
 
 interface TaskDialogProps {
   taskId: string;
@@ -101,6 +102,7 @@ export function TaskDialog({
   const [verify, setVerify] = useState<VerifyData | null>(null);
   const [verifyError, setVerifyError] = useState<ApiError | null>(null);
   const [verifying, setVerifying] = useState(false);
+  const [pinBusy, setPinBusy] = useState(false);
   const cursorRef = useRef<string | null>(null);
   const logRef = useRef<HTMLPreElement | null>(null);
   const pinnedRef = useRef(true);
@@ -246,8 +248,9 @@ export function TaskDialog({
     verify === null
       ? null
       : {
-          fail: verify.checks.filter((check) => check.ok === false).length,
-          untested: verify.checks.filter((check) => check.ok === null).length,
+          fail: verify.checks.filter((check) => check.severity === 'fail').length,
+          warn: verify.checks.filter((check) => check.severity === 'warn').length,
+          untested: verify.checks.filter((check) => check.severity === 'not_applicable').length,
         };
 
   const copyArgv = async (text: string): Promise<void> => {
@@ -345,7 +348,7 @@ export function TaskDialog({
     try {
       const result = await verifyTask(taskId);
       setVerify(result);
-      const untested = result.checks.filter((check) => check.ok === null).length;
+      const untested = result.checks.filter((check) => check.severity === 'not_applicable').length;
       toast.success(
         !result.passed
           ? '校验完成，有未通过项'
@@ -377,6 +380,25 @@ export function TaskDialog({
     }
   };
 
+  /** Manual pin toggle (spec §6.5): a pinned artifact survives retention sweeps. */
+  const togglePin = async (): Promise<void> => {
+    if (summary === null || pinBusy) {
+      return;
+    }
+    setPinBusy(true);
+    try {
+      await pinTask(taskId, !summary.pinned);
+      await reloadDetail();
+      onMutated();
+      toast.success(summary.pinned ? '已取消固定' : '已固定产物，清理时保留');
+    } catch (cause) {
+      const failure = toApiError(cause);
+      toast.error(`${failure.message} ${failure.hint}`);
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
   return (
     <div className="page-in">
       <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
@@ -399,16 +421,33 @@ export function TaskDialog({
             {summary === null ? '' : ` · ${summary.kind === 'trial' ? '试编码' : '交付渲染'}`}
           </p>
         </div>
-        {cancellable ? (
+        {cancellable || isDoneTrial ? (
           <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={cancelling || offline}
-              onClick={() => onCancel(taskId)}
-            >
-              {cancelling ? '取消中…' : '取消任务'}
-            </Button>
+            {isDoneTrial ? (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={pinBusy || offline}
+                title={
+                  summary?.pinned
+                    ? '取消固定；恢复参与临时产物清理'
+                    : '固定后这个产物不会被临时清理删除'
+                }
+                onClick={() => void togglePin()}
+              >
+                {summary?.pinned ? '取消固定' : '固定产物'}
+              </Button>
+            ) : null}
+            {cancellable ? (
+              <Button
+                variant="destructive"
+                size="sm"
+                disabled={cancelling || offline}
+                onClick={() => onCancel(taskId)}
+              >
+                {cancelling ? '取消中…' : '取消任务'}
+              </Button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -539,13 +578,6 @@ export function TaskDialog({
                   <Field label="创建者" value={detail.summary.created_by} />
                   <Field label="创建时间" value={formatTime(detail.summary.created_at)} />
                   <Field label="结束时间" value={formatTime(detail.summary.finished_at)} />
-                  {detail.summary.attempt > 1 ? (
-                    <Field
-                      label="运行尝试"
-                      value={`第 ${detail.summary.attempt} 次`}
-                      mono={false}
-                    />
-                  ) : null}
                   {detail.build.created ? (
                     <Field
                       label="编译构建"
@@ -567,6 +599,16 @@ export function TaskDialog({
                     value={detail.params_hash?.slice(0, 16) ?? '—'}
                     tone="muted"
                   />
+                  {detail.derived_params_hash !== null ? (
+                    <Field
+                      label="来源参数哈希"
+                      value={detail.derived_params_hash.slice(0, 16)}
+                      tone="muted"
+                    />
+                  ) : null}
+                  {detail.summary.pinned ? (
+                    <Field label="产物固定" value="是 · 清理时保留" mono={false} />
+                  ) : null}
                   {detail.summary.output_bytes !== null ? (
                     <Field label="产物大小" value={formatBytes(detail.summary.output_bytes)} />
                   ) : null}
@@ -600,6 +642,8 @@ export function TaskDialog({
                       <div className="mb-2 flex flex-wrap items-center gap-2">
                         {verifyCounts.fail > 0 ? (
                           <Pill tone="danger">有 {verifyCounts.fail} 项未通过</Pill>
+                        ) : verifyCounts.warn > 0 ? (
+                          <Pill tone="warn">通过 · {verifyCounts.warn} 项提醒</Pill>
                         ) : verify.passed && verifyCounts.untested === 0 ? (
                           <Pill tone="ok">全部通过</Pill>
                         ) : (
@@ -628,7 +672,7 @@ export function TaskDialog({
                               <TableRow key={check.name} className="hover:bg-transparent">
                                 <TableCell className="py-1.5 pl-3 text-meta">
                                   <span className="flex items-center gap-1.5">
-                                    <CheckMark ok={check.ok} />
+                                    <CheckMark severity={check.severity} />
                                     <span className="truncate text-muted-foreground">
                                       {CHECK_LABEL[check.name]}
                                     </span>
@@ -978,19 +1022,21 @@ const CHECK_LABEL: Record<VerifyCheck['name'], string> = {
   duration: '时长',
   bytes: '写入字节',
   size_ratio: '体积比',
+  target_size: '目标体积',
 };
 
-function CheckMark({ ok }: { ok: boolean | null }) {
-  if (ok === null) {
+function CheckMark({ severity }: { severity: VerifyCheck['severity'] }) {
+  if (severity === 'not_applicable') {
     return <span className="w-3 shrink-0 text-center text-muted-foreground">·</span>;
   }
-  return (
-    <span
-      className={`w-3 shrink-0 text-center font-mono ${ok ? 'text-success' : 'text-destructive'}`}
-    >
-      {ok ? '✓' : '×'}
-    </span>
-  );
+  const tone =
+    severity === 'pass'
+      ? 'text-success'
+      : severity === 'warn'
+        ? 'text-warning'
+        : 'text-destructive';
+  const glyph = severity === 'pass' ? '✓' : severity === 'warn' ? '!' : '×';
+  return <span className={`w-3 shrink-0 text-center font-mono ${tone}`}>{glyph}</span>;
 }
 
 function formatBuild(build: TaskBuild): string {

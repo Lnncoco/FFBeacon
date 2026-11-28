@@ -28,6 +28,7 @@ function audioStream(overrides: Record<string, unknown> = {}) {
     codec_name: 'aac',
     channels: 2,
     sample_rate: '48000',
+    bit_rate: '128000',
     tags: { language: 'eng' },
     ...overrides,
   };
@@ -88,7 +89,7 @@ describe('ffprobe facts', () => {
       range: 'tv',
     });
     expect(facts.audio).toEqual([
-      { codec: 'aac', channels: 2, sample_rate: 48000, language: 'eng' },
+      { codec: 'aac', channels: 2, sample_rate: 48000, bitrate: 128000, language: 'eng' },
     ]);
   });
 
@@ -216,12 +217,19 @@ describe('ffprobe facts', () => {
           sample_rate: '48000',
           tags: { language: 'jpn' },
         }),
-        audioStream({ index: 2, codec_name: 'opus', channels: 2, sample_rate: '96000', tags: {} }),
+        audioStream({
+          index: 2,
+          codec_name: 'opus',
+          channels: 2,
+          sample_rate: '96000',
+          bit_rate: 'N/A',
+          tags: {},
+        }),
       ]),
     );
     expect(facts.audio).toEqual([
-      { codec: 'aac', channels: 6, sample_rate: 48000, language: 'jpn' },
-      { codec: 'opus', channels: 2, sample_rate: 96000, language: null },
+      { codec: 'aac', channels: 6, sample_rate: 48000, bitrate: 128000, language: 'jpn' },
+      { codec: 'opus', channels: 2, sample_rate: 96000, bitrate: null, language: null },
     ]);
   });
 
@@ -266,18 +274,98 @@ describe('ffprobe facts', () => {
     expect(hlg.hdr).toBe(true);
 
     const bt2020 = factsOf(
-      probeJson([videoStream({ color_transfer: 'bt709', color_primaries: 'bt2020' })]),
+      probeJson([
+        videoStream({
+          pix_fmt: 'yuv420p10le',
+          color_transfer: 'bt709',
+          color_primaries: 'bt2020',
+        }),
+      ]),
     );
     expect(bt2020.hdr).toBe(true);
 
-    const mastering = factsOf(
+    // BT.2020 primaries at 8-bit are not HDR by themselves (docs/spec.md §4.3).
+    const bt2020Sdr = factsOf(
+      probeJson([videoStream({ color_transfer: 'bt709', color_primaries: 'bt2020' })]),
+    );
+    expect(bt2020Sdr.hdr).toBe(false);
+
+    // Mastering-display side data is metadata, never an HDR marker on its own.
+    const masteringOnly = factsOf(
       probeJson([
         videoStream({
           side_data_list: [{ side_data_type: 'Mastering display metadata' }],
         }),
       ]),
     );
-    expect(mastering.hdr).toBe(true);
+    expect(masteringOnly.hdr).toBe(false);
+    expect(masteringOnly.mastering_display).toBeNull();
+
+    // A DCI-P3-mastered SDR file carries a mastering summary but is not HDR.
+    const p3Sdr = factsOf(
+      probeJson([
+        videoStream({
+          side_data_list: [
+            {
+              side_data_type: 'Mastering display metadata',
+              red_x: '0.680000',
+              red_y: '0.320000',
+              green_x: '0.265000',
+              green_y: '0.690000',
+              blue_x: '0.150000',
+              blue_y: '0.060000',
+              white_point_x: '0.312700',
+              white_point_y: '0.329000',
+              min_luminance: '0.000100',
+              max_luminance: '1000.000000',
+            },
+          ],
+        }),
+      ]),
+    );
+    expect(p3Sdr.hdr).toBe(false);
+    expect(p3Sdr.mastering_display).toBe('dci-p3, L:1000 nits');
+  });
+
+  test('mastering display and MaxCLL side data are summarised into facts', () => {
+    const facts = factsOf(
+      probeJson([
+        videoStream({
+          color_transfer: 'smpte2084',
+          color_primaries: 'bt2020',
+          color_space: 'bt2020nc',
+          side_data_list: [
+            {
+              side_data_type: 'Mastering display metadata',
+              red_x: '0.708000',
+              red_y: '0.292000',
+              green_x: '0.170000',
+              green_y: '0.797000',
+              blue_x: '0.131000',
+              blue_y: '0.046000',
+              white_point_x: '0.312700',
+              white_point_y: '0.329000',
+              min_luminance: '0.000100',
+              max_luminance: '1000.000000',
+            },
+            {
+              side_data_type: 'Content light level metadata',
+              max_content: '1000',
+              max_average: '400',
+            },
+          ],
+        }),
+      ]),
+    );
+    expect(facts.hdr).toBe(true);
+    expect(facts.mastering_display).toBe('bt2020, L:1000 nits');
+    expect(facts.max_cll).toBe(1000);
+  });
+
+  test('non-HDR sources report no mastering summary or MaxCLL', () => {
+    const facts = factsOf(probeJson([videoStream(), audioStream()]));
+    expect(facts.mastering_display).toBeNull();
+    expect(facts.max_cll).toBeNull();
   });
 
   test('an attached cover art picture is not mistaken for the video stream', () => {

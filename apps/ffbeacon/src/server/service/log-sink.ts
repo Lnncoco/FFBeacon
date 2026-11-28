@@ -5,10 +5,10 @@ import { closeSync, openSync, rmSync, writeSync } from 'node:fs';
  * run header, argv and early ffmpeg output, a small rolling tail keeps the
  * final/failing lines, and everything in between is dropped with an explicit
  * marker. Both readers benefit: an agent pages the file with `log`, a human
- * opens the same file and can still see why the last attempt failed.
+ * opens the same file and can still see why the run failed.
  *
  * The file is written through a plain fd (not `Bun.file().writer()`, which
- * truncates on open) so a retried attempt appends to the same file.
+ * truncates on open) so the head and tail caps apply to the same stream.
  */
 export const LOG_HEAD_BYTES = 4 * 1024 * 1024;
 export const LOG_TAIL_BYTES = 128 * 1024;
@@ -22,8 +22,6 @@ export interface TaskLogSink {
 export interface TaskLogOptions {
   headBytes?: number;
   tailBytes?: number;
-  /** Retries append to the same file so the first attempt stays inspectable. */
-  append?: boolean;
 }
 
 export function openTaskLog(
@@ -33,14 +31,12 @@ export function openTaskLog(
 ): TaskLogSink {
   const headCap = options.headBytes ?? LOG_HEAD_BYTES;
   const tailCap = options.tailBytes ?? LOG_TAIL_BYTES;
-  if (!options.append) {
-    try {
-      rmSync(path, { force: true });
-    } catch {
-      // The open below reports the real permission/path problem.
-    }
+  try {
+    rmSync(path, { force: true });
+  } catch {
+    // The open below reports the real permission/path problem.
   }
-  const fd = openSync(path, options.append ? 'a' : 'w');
+  const fd = openSync(path, 'w');
   const encoder = new TextEncoder();
   let head = 0;
   let dropped = 0;

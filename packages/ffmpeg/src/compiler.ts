@@ -23,7 +23,7 @@ import {
   type VideoSpeed,
 } from './capabilities';
 
-export const COMPILER_VERSION = 1;
+export const COMPILER_VERSION = 2;
 
 export interface CompileFacts {
   duration_ms: number | null;
@@ -46,12 +46,13 @@ export interface CompileFacts {
     range: string | null;
   };
   video_codec: string | null;
-  audio: Array<{ codec: string | null }>;
+  audio: Array<{ codec: string | null; bitrate: number | null }>;
   subtitle_count: number;
 }
 
 export type VideoResolution = 'source' | '720p' | '1080p' | '1440p' | '2160p';
 export type PixelFormat = 'yuv420p' | 'yuv420p10le';
+export type VideoTonemap = 'auto' | 'none' | 'bt2390' | 'hable';
 
 export interface CompileParams {
   video: {
@@ -63,6 +64,7 @@ export interface CompileParams {
     resolution: VideoResolution;
     fps: number | null;
     pixel_format: PixelFormat;
+    tonemap: VideoTonemap;
     advanced: {
       profile?: string;
       level?: string;
@@ -81,6 +83,8 @@ export interface CompileParams {
   faststart: boolean;
   subtitles: 'none' | 'copy';
   trim: { start_ms: number; end_ms: number | null };
+  /** Top-level target size; overrides quality/bitrate (docs/spec.md §4.5). */
+  target_size_mb: number | null;
 }
 
 export interface CompileWarning {
@@ -126,16 +130,28 @@ export interface CompileInput {
   ffmpegVersion: string | null;
   /** Verified `doctor` snapshot; absent for unit tests and uncached runtimes. */
   capabilities?: CapabilitySnapshot | null;
+  /** Prefix for `-passlogfile` (`data/tmp/<task_id>`); null disables two-pass. */
+  passlogBase?: string | null;
+}
+
+export interface TwoPassPlan {
+  /** The `-pass 1` analysis run; its output is discarded (`-f null -`). */
+  argv: string[];
+  /** The `-passlogfile` prefix; the runner deletes `<prefix>-0.log*` after. */
+  passlog_prefix: string;
 }
 
 export type CompileResult =
   | {
       ok: true;
+      /** The final encoding run; for two-pass this is the `-pass 2` run. */
       argv: string[];
       compiled: CompiledView;
       warnings: CompileWarning[];
       /** Output duration after trim, used by the progress tracker. */
       duration_ms: number | null;
+      /** Present when the target size compiled a two-pass plan (§6.2). */
+      pass1?: TwoPassPlan;
     }
   | { ok: false; error: CompileError };
 
@@ -177,22 +193,6 @@ export function trimmedDurationMs(
 
 export function compileTrial(input: CompileInput): CompileResult {
   const { facts, params } = input;
-
-  if (facts.hdr) {
-    return {
-      ok: false,
-      error: {
-        code: 'hdr_unsupported',
-        message: 'The source is HDR and this version cannot tone-map it.',
-        hint: 'Convert the source to SDR first, then create trials from the SDR copy.',
-        details: {
-          transfer: facts.color.transfer,
-          primaries: facts.color.primaries,
-          matrix: facts.color.matrix,
-        },
-      },
-    };
-  }
 
   if (facts.video_codec === null || facts.width === null || facts.height === null) {
     return {
@@ -304,6 +304,52 @@ export function compileTrial(input: CompileInput): CompileResult {
   const warnings: CompileWarning[] = [];
   const filters: string[] = [];
 
+  // --- HDR / tonemap (ffmpeg.md §4) ---------------------------------------
+  const tonemap = params.video.tonemap ?? 'auto';
+  let pixelFormat = params.video.pixel_format;
+  if (facts.hdr && tonemap !== 'none') {
+    // The chain normalises the HDR signal to linear light, tone-maps to SDR
+    // and tags the result BT.709. `auto` selects the hable curve.
+    const curve = tonemap === 'bt2390' ? 'bt2390' : 'hable';
+    const chainLast = pixelFormat === 'yuv420p10le' ? 'yuv420p10le' : 'yuv420p';
+    filters.push(
+      'zscale=t=linear:npl=100',
+      'format=gbrpf32le',
+      'zscale=p=bt709',
+      `tonemap=tonemap=${curve}:desat=0`,
+      'zscale=t=bt709:m=bt709:r=tv',
+      `format=${chainLast}`,
+    );
+    warnings.push({
+      code: 'hdr_tonemapped',
+      message: 'HDR source tone-mapped to SDR (BT.709).',
+    });
+  } else if (facts.hdr && tonemap === 'none') {
+    // docs/spec.md §4.3: `none` keeps the HDR signal, which needs a 10-bit
+    // capable encoder; H.264 in this build is 8-bit only and cannot carry it.
+    if (params.video.codec === 'h264') {
+      return {
+        ok: false,
+        error: {
+          code: 'hdr_unsupported',
+          message: 'The H.264 encoder cannot carry HDR metadata without tone mapping.',
+          hint: 'Use hevc/av1/vp9 for tonemap "none", or keep tonemap "auto" to convert to SDR.',
+          details: {
+            transfer: facts.color.transfer,
+            primaries: facts.color.primaries,
+            matrix: facts.color.matrix,
+          },
+        },
+      };
+    }
+    pixelFormat = 'yuv420p10le';
+    warnings.push({
+      code: 'hdr_tonemap_disabled',
+      message:
+        'HDR metadata is kept without tone mapping and the output is forced to 10-bit; playback may look washed out.',
+    });
+  }
+
   // --- Geometry -----------------------------------------------------------
   const sar = parseSar(facts.sar);
   const nonSquarePixels = sar !== null && sar.numerator !== sar.denominator;
@@ -386,7 +432,7 @@ export function compileTrial(input: CompileInput): CompileResult {
 
   // --- Pixel format -------------------------------------------------------
   if (
-    params.video.pixel_format === 'yuv420p' &&
+    pixelFormat === 'yuv420p' &&
     ((facts.bit_depth ?? 8) > 8 || (facts.pix_fmt ?? '').includes('422'))
   ) {
     warnings.push({
@@ -422,11 +468,79 @@ export function compileTrial(input: CompileInput): CompileResult {
   const plan = candidate;
   const quality = params.video.quality;
   const bitrate = params.video.bitrate;
+  const targetMb = params.target_size_mb ?? null;
   const derived: string[] = [];
   const codecFlags: string[] = [];
   let qualityOption: string | null = null;
 
-  if (quality !== null) {
+  const durationMs = trimmedDurationMs(facts, params);
+  let pass1: TwoPassPlan | null = null;
+
+  if (targetMb !== null) {
+    // docs/ffmpeg.md §6.1: total kbps = mb * 8192 / s; the video rate
+    // subtracts the audio rate and 1% container overhead. `target_size_mb`
+    // overrides quality entirely (§6.3), so the hash keeps the target.
+    const durationS = durationMs !== null && durationMs > 0 ? durationMs / 1000 : null;
+    if (durationS === null) {
+      return {
+        ok: false,
+        error: {
+          code: 'parameter_invalid',
+          message: 'The source duration is unknown, so the target size cannot be planned.',
+          hint: 'Probe the source again, or set video.quality or video.bitrate instead.',
+          details: { fields: [{ field: 'target_size_mb', reason: 'duration_required' }] },
+        },
+      };
+    }
+    const audioKbps =
+      audioMode === 'encode'
+        ? (params.audio.bitrate ?? 0) / 1000
+        : audioMode === 'copy'
+          ? (facts.audio[0]?.bitrate ?? 0) / 1000
+          : 0;
+    const videoKbps = Math.round(((targetMb * 8192) / durationS) * 0.99 - audioKbps);
+    if (videoKbps <= 0) {
+      return {
+        ok: false,
+        error: {
+          code: 'parameter_invalid',
+          message: 'The target size is too small for this duration and audio rate.',
+          hint: 'Raise target_size_mb, or trim the source; the video bitrate cannot be zero.',
+          details: {
+            fields: [{ field: 'target_size_mb', reason: 'target_too_small' }],
+            video_kbps: videoKbps,
+          },
+        },
+      };
+    }
+    if (videoKbps > 1_000_000) {
+      return {
+        ok: false,
+        error: {
+          code: 'parameter_invalid',
+          message: 'The derived video bitrate exceeds the reasonable range.',
+          hint: 'Lower target_size_mb; the bitrate field itself stops at 1 Gbit/s.',
+          details: {
+            fields: [{ field: 'target_size_mb', reason: 'target_too_large' }],
+            video_kbps: videoKbps,
+          },
+        },
+      };
+    }
+    // `videoKbps` is kbps (ffmpeg.md §6.1); `-b:v` takes bits per second.
+    const built = bitrateFlags(plan, videoKbps * 1000);
+    codecFlags.push(...built);
+    derived.push(...built);
+    if (params.video.hwaccel !== 'none') {
+      warnings.push({
+        code: 'two_pass_unsupported',
+        message:
+          'Hardware encoders do not support two-pass rate control; a single pass targets the bitrate and the size will be less exact.',
+      });
+    } else if (input.passlogBase !== undefined && input.passlogBase !== null) {
+      pass1 = { argv: [], passlog_prefix: input.passlogBase };
+    }
+  } else if (quality !== null) {
     qualityOption = plan.qualityOption;
     const built = qualityFlags(plan, quality);
     codecFlags.push(...built.flags);
@@ -475,7 +589,7 @@ export function compileTrial(input: CompileInput): CompileResult {
     derived.push('-movflags', '+faststart');
   }
 
-  const pixFmtFlags = ['-pix_fmt', params.video.pixel_format];
+  const pixFmtFlags = ['-pix_fmt', pixelFormat];
   derived.unshift(...pixFmtFlags);
 
   // --- argv ---------------------------------------------------------------
@@ -486,7 +600,6 @@ export function compileTrial(input: CompileInput): CompileResult {
     argv.push('-ss', formatSeconds(params.trim.start_ms));
   }
   argv.push('-i', input.sourcePath);
-  const durationMs = trimmedDurationMs(facts, params);
   if (params.trim.end_ms !== null && durationMs !== null) {
     argv.push('-t', formatSeconds(durationMs));
   }
@@ -509,6 +622,12 @@ export function compileTrial(input: CompileInput): CompileResult {
   // stdout; `-nostats` keeps plain `stats` lines out of that stream.
   argv.push('-progress', 'pipe:1', '-nostats');
   argv.push(input.outputPath);
+  if (pass1 !== null) {
+    // docs/ffmpeg.md §6.2: the stored argv is the `-pass 2` run; the runner
+    // executes `pass1.argv` first, both sharing the same passlog prefix.
+    argv.splice(argv.length - 1, 0, '-pass', '2', '-passlogfile', pass1.passlog_prefix);
+    pass1.argv = pass1Argv(argv, pass1.passlog_prefix);
+  }
 
   const compiled: CompiledView = {
     encoder: plan.name,
@@ -525,8 +644,42 @@ export function compileTrial(input: CompileInput): CompileResult {
     capability_digest: capabilities?.digest ?? null,
   };
 
-  return { ok: true, argv, compiled, warnings, duration_ms: durationMs };
+  return {
+    ok: true,
+    argv,
+    compiled,
+    warnings,
+    duration_ms: durationMs,
+    ...(pass1 !== null ? { pass1 } : {}),
+  };
 }
+
+/**
+ * Builds the `-pass 1` analysis run from the pass-2 body: same video mapping,
+ * filters and rate flags, but the output becomes `-f null -`, audio is off,
+ * and muxer-specific options that the null muxer rejects are removed.
+ */
+function pass1Argv(pass2Argv: string[], passlogPrefix: string): string[] {
+  const body = pass2Argv.slice(0, -1); // drop the real output path
+  const cleaned: string[] = [];
+  for (let index = 0; index < body.length; index += 1) {
+    const flag = body[index];
+    const value = body[index + 1];
+    if (
+      (flag === '-f' && MUXER_NAMES.has(value ?? '')) ||
+      flag === '-movflags' ||
+      flag === '-c:s' ||
+      (flag === '-map' && value === '0:s?')
+    ) {
+      index += 1;
+      continue;
+    }
+    cleaned.push(flag);
+  }
+  return [...cleaned, '-pass', '1', '-passlogfile', passlogPrefix, '-an', '-f', 'null', '-'];
+}
+
+const MUXER_NAMES: ReadonlySet<string> = new Set(['mp4', 'matroska', 'webm']);
 
 function advancedToFlags(advanced: CompileParams['video']['advanced']): string[] {
   const flags: string[] = [];

@@ -1,12 +1,14 @@
-import { readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import {
   API_DOCTOR_PATH,
   API_INFO_PATH,
+  API_INSPECT_PATH,
   API_PRESETS_PATH,
   API_RAW_PATH,
   API_SETTINGS_PATH,
+  API_SUGGEST_PATH,
   buildSchemaData,
   type CancelData,
   cancelDataSchema,
@@ -15,7 +17,9 @@ import {
   type ErrorInfo,
   genericEnvelopeSchema,
   type InfoData,
+  type InspectData,
   infoDataSchema,
+  inspectDataSchema,
   makeError,
   type PresetListData,
   type ProbeData,
@@ -26,7 +30,9 @@ import {
   rawDataSchema,
   renderResponseSchema,
   type SettingsView,
+  type SuggestData,
   settingsViewSchema,
+  suggestDataSchema,
   type TaskBuild,
   type TaskDetail,
   type TaskListData,
@@ -41,6 +47,9 @@ import {
   type WaitData,
   type Warning,
 } from '@ffbeacon/contract';
+import { AppError } from '../server/errors';
+import { dataPaths, resolveDataDir, resolveExecutableDir } from '../server/paths';
+import { runServe } from '../server/serve';
 import {
   exitCodeForError,
   formatUptime,
@@ -50,9 +59,6 @@ import {
   writeJsonError,
   writeLine,
 } from '../stdio';
-import { AppError } from '../server/errors';
-import { dataPaths, resolveDataDir, resolveExecutableDir } from '../server/paths';
-import { runServe } from '../server/serve';
 import { resolveServer, type ServerLocation, type ServerResolution } from './client';
 import { callServer } from './request';
 import { waitForTasks } from './wait';
@@ -182,6 +188,78 @@ export async function doctorAction(input: CommandInvocation): Promise<number> {
   return 0;
 }
 
+const GUIDE_SECTIONS = [
+  'codecs',
+  'quality',
+  'speed',
+  'containers',
+  'hdr',
+  'audio',
+  'subtitles',
+  'troubleshooting',
+] as const;
+
+/**
+ * `guide [--section <name>...]` — embedded ffmpeg mechanics, generated from
+ * docs/ffmpeg.md by scripts/generate-guide.ts (plan.md M3 #4: same source).
+ */
+export async function guideAction(input: CommandInvocation): Promise<number> {
+  const raw = input.options.section;
+  const requested = (Array.isArray(raw) ? raw : raw === undefined ? [] : [raw]).map((item) =>
+    typeof item === 'string' ? item : '',
+  );
+  const unknown = requested.filter((item) => !GUIDE_SECTIONS.includes(item as never));
+  if (unknown.length > 0) {
+    return fail(
+      makeError(
+        'parameter_invalid',
+        'The requested guide section does not exist.',
+        `Available sections: ${GUIDE_SECTIONS.join(', ')}.`,
+        { fields: unknown.map((item) => ({ field: 'section', reason: item })) },
+      ),
+      isJsonOutput(input.json),
+    );
+  }
+  const chosen = requested.length > 0 ? requested : [...GUIDE_SECTIONS];
+  const contents: Record<string, string> = {};
+  for (const section of chosen) {
+    contents[section] = readGuideSection(section);
+  }
+
+  if (isJsonOutput(input.json)) {
+    writeJsonEnvelope({ sections: contents });
+  } else {
+    for (const section of chosen) {
+      writeLine(contents[section]!.trimEnd());
+      if (section !== chosen[chosen.length - 1]) {
+        writeLine('');
+      }
+    }
+  }
+  return 0;
+}
+
+function readGuideSection(section: string): string {
+  // Same candidate pattern as the web root: the compiled exe serves assets
+  // from `<virtual-root>/embed`, dev reads `apps/ffbeacon/embed` next to src.
+  const candidates = [
+    join(import.meta.dir, 'embed', 'guide'),
+    join(import.meta.dir, '..', '..', 'embed', 'guide'),
+  ];
+  for (const root of candidates) {
+    const file = join(root, `${section}.md`);
+    if (existsSync(file)) {
+      return readFileSync(file, 'utf8');
+    }
+  }
+  throw new AppError(
+    'not_found',
+    'The embedded guide is missing from this build.',
+    'Run `bun run build:web` (dev) or rebuild the executable to embed the guide files.',
+    { reason: 'guide_missing' },
+  );
+}
+
 export function schemaAction(input: CommandInvocation): number {
   const command = typeof input.options.command === 'string' ? input.options.command : undefined;
   const data = buildSchemaData(command);
@@ -292,6 +370,53 @@ export async function probeAction(input: CommandInvocation): Promise<number> {
   return 0;
 }
 
+/** `inspect <path> [--section <name>...] [--refresh]` — raw ffprobe view; no database writes. */
+export async function inspectAction(input: CommandInvocation): Promise<number> {
+  const rawPath = input.args[0];
+  const supplied = typeof rawPath === 'string' ? rawPath : '';
+  const path = supplied.trim() === '' ? '' : resolve(supplied);
+  const rawSections = input.options.section;
+  const sections = Array.isArray(rawSections)
+    ? rawSections.filter((item): item is string => typeof item === 'string')
+    : typeof rawSections === 'string'
+      ? [rawSections]
+      : [];
+
+  const query = new URLSearchParams({ path });
+  for (const section of sections) {
+    query.append('section', section);
+  }
+  if (input.options.refresh === true) {
+    query.set('refresh', '1');
+  }
+  const result = await callServer(`${API_INSPECT_PATH}?${query.toString()}`, {}, 60_000);
+  const parsed = inspectDataSchema.safeParse(result.data);
+  if (!parsed.success) {
+    throw new AppError(
+      'unknown',
+      'The service returned inspect data that does not match the contract.',
+      'Check that the CLI and service come from the same build.',
+      {},
+    );
+  }
+
+  if (isJsonOutput(input.json)) {
+    writeJsonEnvelope(parsed.data, result.warnings);
+  } else {
+    printInspect(parsed.data);
+  }
+  return 0;
+}
+
+function printInspect(data: InspectData): void {
+  writeLine(`inspect    ${data.path}`);
+  for (const [section, payload] of Object.entries(data.sections)) {
+    writeLine('');
+    writeLine(`== ${section} ==`);
+    writeLine(JSON.stringify(payload, null, 2));
+  }
+}
+
 /** `status [--group] [--ids] [--kind] [--since] [--limit]`. */
 export async function statusAction(input: CommandInvocation): Promise<number> {
   const search = new URLSearchParams();
@@ -367,12 +492,92 @@ export async function presetsAction(input: CommandInvocation): Promise<number> {
   return 0;
 }
 
+/** `suggest (--media <id> | --source <path>) [--target-size-mb <n>] [--preset <name>]` — read-only candidates. */
+export async function suggestAction(input: CommandInvocation): Promise<number> {
+  const options = input.options;
+  const media = text(options.media);
+  const source = text(options.source);
+  const fields: Array<{ field: string; reason: string }> = [];
+  if ((media === null) === (source === null)) {
+    fields.push({ field: 'media', reason: 'exactly one of media or source is required' });
+  }
+  if (fields.length > 0) {
+    throw new AppError(
+      'parameter_invalid',
+      'The suggest arguments are not valid.',
+      'Pass --media <id> or --source <path>; see `schema --command suggest`.',
+      { fields },
+    );
+  }
+
+  const request: Record<string, unknown> = {};
+  if (media !== null) {
+    request.media_id = media;
+  } else {
+    // Resolve against the CLI's cwd; the service always receives an absolute path.
+    request.source = resolve(source as string);
+  }
+  if (typeof options.targetSizeMb === 'number' && Number.isFinite(options.targetSizeMb)) {
+    request.target_size_mb = options.targetSizeMb;
+  }
+  const preset = text(options.preset);
+  if (preset !== null) {
+    request.preset = preset;
+  }
+
+  // `--source` probes synchronously like trial, so give it the same budget.
+  const result = await callServer(
+    API_SUGGEST_PATH,
+    { method: 'POST', body: JSON.stringify(request) },
+    60_000,
+  );
+  const parsed = suggestDataSchema.safeParse(result.data);
+  if (!parsed.success) {
+    throw new AppError(
+      'unknown',
+      'The service returned suggest data that does not match the contract.',
+      'Check that the CLI and service come from the same build.',
+      {},
+    );
+  }
+
+  if (isJsonOutput(input.json)) {
+    writeJsonEnvelope(parsed.data, result.warnings);
+  } else {
+    printSuggest(parsed.data);
+  }
+  return 0;
+}
+
+function printSuggest(data: SuggestData): void {
+  writeLine(`suggest    ${data.media_id}  estimates only (v${data.suggest_version})`);
+  if (data.target_size_mb !== null) {
+    writeLine(`target     ${data.target_size_mb} MB (two-pass)`);
+  }
+  for (const tier of data.tiers) {
+    const video = tier.params.video;
+    const quality = video.quality === null ? '-' : String(video.quality);
+    const bitrate = video.bitrate === null ? '-' : formatBitrate(video.bitrate);
+    writeLine('');
+    writeLine(
+      `${tier.tier.padEnd(9)} quality ${quality.padEnd(4)} bitrate ${bitrate.padEnd(9)} speed ${video.speed}`,
+    );
+    writeLine(
+      `  size ${tier.estimated_output_mb === null ? '-' : `${tier.estimated_output_mb} MB`}  time ${
+        tier.estimated_seconds === null ? '-' : `${tier.estimated_seconds}s`
+      }  (estimates)`,
+    );
+    writeLine(`  ${tier.reason}`);
+  }
+}
+
 const PARAMS_FILE_LIMIT = 1024 * 1024;
 
 /**
- * `trial` — one of `--media`/`--source` and exactly one of
- * `--params`/`--params-file`/`--preset`. The service owns expansion, hashing and
- * queueing; the CLI only resolves paths against its own cwd.
+ * `trial` — one of `--media`/`--source` and exactly one parameter source:
+ * `--params`/`--params-file`/`--preset`, or `--auto` (suggest tiers). The
+ * service owns expansion, hashing and queueing; the CLI only resolves paths
+ * against its own cwd.
  */
 export async function trialAction(input: CommandInvocation): Promise<number> {
   const options = input.options;
@@ -381,13 +586,21 @@ export async function trialAction(input: CommandInvocation): Promise<number> {
   const preset = text(options.preset);
   const paramsFile = text(options.paramsFile);
   const hasInline = options.params !== undefined;
+  const auto = options.auto === true;
 
   const fields: Array<{ field: string; reason: string }> = [];
   if ((media === null) === (source === null)) {
     fields.push({ field: 'media', reason: 'exactly one of media or source is required' });
   }
   const paramSources = [hasInline, paramsFile !== null, preset !== null].filter(Boolean).length;
-  if (paramSources !== 1) {
+  if (auto) {
+    if (paramSources > 0) {
+      fields.push({
+        field: 'auto',
+        reason: 'auto cannot be combined with params, params_file or preset',
+      });
+    }
+  } else if (paramSources !== 1) {
     fields.push({
       field: 'params',
       reason: 'exactly one of params, params_file or preset is required',
@@ -397,13 +610,14 @@ export async function trialAction(input: CommandInvocation): Promise<number> {
     throw new AppError(
       'parameter_invalid',
       'The trial arguments are not valid.',
-      'Pass --media <id> or --source <path>, and exactly one of --params, --params-file, --preset.',
+      'Pass --media <id> or --source <path>, and exactly one of --params, --params-file, --preset, --auto.',
       { fields },
     );
   }
 
   const request: Record<string, unknown> = {
     dedupe: options.dedupe !== false,
+    metrics: options.metrics === true,
   };
   if (media !== null) {
     request.media_id = media;
@@ -411,7 +625,9 @@ export async function trialAction(input: CommandInvocation): Promise<number> {
     // Resolve against the CLI's cwd; the service always receives an absolute path.
     request.source = resolve(source);
   }
-  if (hasInline) {
+  if (auto) {
+    request.auto = true;
+  } else if (hasInline) {
     request.params = options.params;
   } else if (paramsFile !== null) {
     request.params = readParamsFile(paramsFile);
@@ -1075,7 +1291,14 @@ function printVerify(data: VerifyData): void {
   writeLine(`output     ${data.output_path}`);
   writeLine(`size       ${formatBytes(data.file_bytes)}  source ${formatBytes(data.source_bytes)}`);
   for (const check of data.checks) {
-    const mark = check.ok === null ? '-' : check.ok ? 'ok' : 'FAIL';
+    const mark =
+      check.severity === 'pass'
+        ? 'ok'
+        : check.severity === 'warn'
+          ? 'WARN'
+          : check.severity === 'fail'
+            ? 'FAIL'
+            : '-';
     writeLine(
       `${mark.padEnd(5)} ${check.name.padEnd(13)} expected ${valueOrDash(check.expected)}  actual ${valueOrDash(check.actual)}`,
     );
@@ -1144,9 +1367,6 @@ function printTaskDetail(detail: TaskDetail): void {
     writeLine(`media       ${detail.media.media_id} ${detail.media.path}`);
   }
   writeLine(`created     ${task.created_at} by ${task.created_by}`);
-  if (task.attempt > 1) {
-    writeLine(`attempt     ${task.attempt}`);
-  }
   if (detail.build.created || detail.build.runner) {
     writeLine(
       `build       created ${describeBuild(detail.build.created)}  ran ${describeBuild(detail.build.runner)}`,

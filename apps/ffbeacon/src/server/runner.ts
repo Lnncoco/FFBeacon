@@ -1,25 +1,27 @@
 import type { Database } from 'bun:sqlite';
-import { existsSync, rmSync, statSync } from 'node:fs';
+import { existsSync, renameSync, rmSync, statSync } from 'node:fs';
 import {
   type Config,
   type ErrorCode,
   type ErrorInfo,
   type FfmpegInfo,
-  MAX_TASK_ATTEMPTS,
   makeError,
   type TaskBuild,
   type TaskKind,
 } from '@ffbeacon/contract';
 import { createProgressTracker } from '@ffbeacon/ffmpeg';
 import { currentBuild } from './build';
+import { partialOutputPath, removePartialOutput } from './paths';
 import { killProcessTree } from './process';
 import { getMediaById } from './repo/media';
 import {
+  appendTaskWarning,
   failTask,
   finishTaskDone,
   getTaskById,
   markTaskRunning,
   nextQueuedTask,
+  setTaskChildPid,
   type TaskRow,
   toTaskSummary,
   updateTaskPhase,
@@ -27,13 +29,17 @@ import {
 } from './repo/tasks';
 import { openTaskLog, type TaskLogSink } from './service/log-sink';
 import {
+  baseMetricsJson,
   buildMeasureArgv,
   durationMsFromStored,
   MEASURE_TIMEOUT_MS,
   measureContextFromStored,
   metricsJsonOf,
   parseMeasurement,
+  targetHitOf,
+  targetSizeMbOf,
 } from './service/metrics';
+import { recordOutputFacts } from './service/output-facts';
 import { cleanupTrialTemp } from './service/tmp';
 import { ensureTrialDirs } from './service/trial';
 import type { EventBus } from './sse';
@@ -57,7 +63,7 @@ export interface RunnerOptions {
   execution: Config['execution'];
   events?: EventBus;
   now?: () => number;
-  /** Identity of this process; recorded per task and in each attempt's log header. */
+  /** Identity of this process; recorded per task and in the run's log header. */
   build?: TaskBuild;
   /** Test seam: observes the spawned encoder pid (process-tree kill checks). */
   onSpawn?: (taskId: string, pid: number) => void;
@@ -206,7 +212,7 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
         try {
           const current = getTaskById(db, row.id);
           if (current?.status === 'running') {
-            removeOutput(row.output_path);
+            removePartialOutput(row.output_path, row.id);
             publish(
               failTask(db, row.id, {
                 error: makeError(
@@ -253,14 +259,14 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
     job: RunningJob,
   ): Promise<void> => {
     const logPath = row.log_path;
-    const outputPath = row.output_path;
-    // A render may overwrite a deliverable the user already had. Until the
-    // encoder actually starts, a failure must not delete that old file.
-    const outputExisted = outputPath !== null && existsSync(outputPath);
+    const finalOutputPath = row.output_path;
+    // Encode beside the final path and rename only after a successful exit, so
+    // a failure can never truncate a deliverable that already existed.
+    const runOutputPath =
+      finalOutputPath === null ? null : partialOutputPath(finalOutputPath, row.id);
+    const executionArgv = executionArgvFor(argv, finalOutputPath, runOutputPath);
     const discardPartial = (): void => {
-      if (job.proc !== null || !outputExisted) {
-        removeOutput(outputPath);
-      }
+      removePartialOutput(finalOutputPath, row.id);
     };
     const timeoutSeconds =
       job.kind === 'render' ? execution.render_timeout_seconds : execution.trial_timeout_seconds;
@@ -269,7 +275,6 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
         ? 'execution.render_timeout_seconds'
         : 'execution.trial_timeout_seconds';
     let sink: TaskLogSink | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
     let stderrTail = '';
     const tracker = createProgressTracker(durationOf(row));
     let lastProgressAt = 0;
@@ -302,6 +307,69 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
 
     let exitCode = -1;
     let spawnError: string | null = null;
+    // The timeout budget is a deadline across every pass of the job: a two-pass
+    // target-size encode gets one wall clock for analysis plus encode
+    // (docs/ffmpeg.md §6.2), and the kill lands on whichever pass is live.
+    let currentProc: LiveProcess | null = null;
+    const deadline = now() + timeoutSeconds * 1000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const armTimer = (): void => {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+      timer = setTimeout(
+        () => {
+          job.timedOut = true;
+          const proc = currentProc;
+          if (proc !== null) {
+            void killProcessTree(proc.pid, { forceFallback: () => killQuietly(proc) });
+          }
+        },
+        Math.max(1, deadline - now()),
+      );
+    };
+
+    const spawnPass = async (passArgv: string[], track: boolean): Promise<void> => {
+      const proc = Bun.spawn({
+        cmd: [ffmpegPath, ...passArgv],
+        stdin: 'ignore',
+        stdout: 'pipe',
+        stderr: 'pipe',
+        // POSIX cancellation signals the whole process group, so the encoder
+        // must lead its own group; Windows walks the tree with taskkill /T.
+        detached: process.platform !== 'win32',
+      });
+      currentProc = proc;
+      job.proc = proc;
+      job.pid = proc.pid;
+      setTaskChildPid(db, row.id, proc.pid);
+      options.onSpawn?.(row.id, proc.pid);
+      // A cancel that arrived between `markTaskRunning` and this spawn found no
+      // process yet; kill the freshly started encoder instead of letting it run.
+      if (job.cancelRequested) {
+        cancelJob(job);
+      }
+
+      // Pass 1 produces no deliverable; its stdout feeds the log only so the
+      // progress bar reflects the real encode instead of resetting to zero.
+      const readStdout = pumpStream(proc.stdout, sink, track ? onProgressLine : () => {});
+      const readStderr = pumpStream(proc.stderr, sink, (line) => {
+        stderrTail = appendTail(stderrTail, `${line}\n`);
+      });
+
+      exitCode = await proc.exited;
+      // Stop the wall-clock timer before draining pipes: a process that already
+      // exited must never be re-marked as timed out while its output drains.
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      // A grandchild that inherited the pipes can keep them open after the
+      // encoder exits; the slot must not hang on that forever.
+      await settlesWithin(Promise.all([readStdout, readStderr]), DRAIN_GRACE_MS);
+    };
+
+    const metaFlags = compileMetaFlags(row.compile_meta_json);
 
     try {
       try {
@@ -346,7 +414,6 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
           sink = openTaskLog(
             logPath,
             runHeader(row, argv, ffmpegPath, options.build ?? currentBuild(), now()),
-            { append: row.attempt > 1 },
           );
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
@@ -365,49 +432,31 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
           return;
         }
       }
-      const proc = Bun.spawn({
-        cmd: [ffmpegPath, ...argv],
-        stdin: 'ignore',
-        stdout: 'pipe',
-        stderr: 'pipe',
-        // POSIX cancellation signals the whole process group, so the encoder
-        // must lead its own group; Windows walks the tree with taskkill /T.
-        detached: process.platform !== 'win32',
-      });
-      job.proc = proc;
-      job.pid = proc.pid;
-      options.onSpawn?.(row.id, proc.pid);
-      // A cancel that arrived between `markTaskRunning` and this spawn found no
-      // process yet; kill the freshly started encoder instead of letting it run.
-      if (job.cancelRequested) {
-        cancelJob(job);
+
+      armTimer();
+      const pass1 = metaFlags.pass1Argv;
+      let startMainPass = true;
+      if (pass1 !== null) {
+        await spawnPass(pass1, false);
+        if (job.cancelRequested || job.timedOut || spawnError !== null || exitCode !== 0) {
+          // Leave exitCode/spawnError as the pass-1 values; the shared failure
+          // handling below reports the analysis pass with its stderr tail.
+          startMainPass = false;
+        } else {
+          exitCode = -1;
+          spawnError = null;
+          armTimer();
+        }
       }
-
-      timer = setTimeout(() => {
-        job.timedOut = true;
-        void killProcessTree(proc.pid, { forceFallback: () => killQuietly(proc) });
-      }, timeoutSeconds * 1000);
-
-      const readStdout = pumpStream(proc.stdout, sink, onProgressLine);
-      const readStderr = pumpStream(proc.stderr, sink, (line) => {
-        stderrTail = appendTail(stderrTail, `${line}\n`);
-      });
-
-      exitCode = await proc.exited;
-      // Stop the wall-clock timer before draining pipes: a process that already
-      // exited must never be re-marked as timed out while its output drains.
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
+      if (startMainPass) {
+        await spawnPass(executionArgv, true);
       }
-      // A grandchild that inherited the pipes can keep them open after the
-      // encoder exits; the slot must not hang on that forever.
-      await settlesWithin(Promise.all([readStdout, readStderr]), DRAIN_GRACE_MS);
     } catch (error) {
       spawnError = error instanceof Error ? error.message : String(error);
     } finally {
       if (timer !== null) {
         clearTimeout(timer);
+        timer = null;
       }
       if (sink) {
         const notes = [
@@ -417,7 +466,7 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
         ].filter((note): note is string => note !== null);
         try {
           await sink.end(
-            `===== exit ${exitCode}${notes.length > 0 ? ` (${notes.join(', ')})` : ''} | attempt ${row.attempt}/${MAX_TASK_ATTEMPTS} | ${new Date(now()).toISOString()} =====`,
+            `===== exit ${exitCode}${notes.length > 0 ? ` (${notes.join(', ')})` : ''} | ${new Date(now()).toISOString()} =====`,
           );
         } catch {
           // The log file is best effort; a failed close must not change state.
@@ -474,7 +523,14 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
       return;
     }
 
-    const bytes = fileSize(outputPath);
+    // Two-pass passlog files are plan artifacts, not deliverables; the task is
+    // past its failure points, so they can go before the output is committed.
+    const passlogPrefix = passlogPrefixOf(argv);
+    if (passlogPrefix !== null) {
+      removePasslogFiles(passlogPrefix);
+    }
+
+    const bytes = fileSize(runOutputPath);
     if (bytes === null || bytes <= 0) {
       publish(
         failTask(db, row.id, {
@@ -493,10 +549,59 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
 
     let metricsJson: string | null = null;
     publish(updateTaskPhase(db, row.id, 'finalizing', ['probing', 'encoding', 'muxing']));
-    if (job.kind === 'trial') {
-      metricsJson = await measureTrialQuality(row, outputPath as string, ffmpegPath, job, bytes);
+    const targetMb = targetSizeMbOf(row.params_json);
+    const targetHit = targetHitOf(bytes, targetMb);
+    if (targetHit === false && targetMb !== null) {
+      // Written before `done` so the published summary carries the warning.
+      appendTaskWarning(db, row.id, {
+        code: 'target_missed',
+        message: `The encoded size missed the ${targetMb} MB target by more than 5%.`,
+      });
+    }
+    if (job.kind === 'trial' && metaFlags.metricsRequested) {
+      publish(updateTaskPhase(db, row.id, 'measuring', ['probing', 'encoding', 'muxing']));
+      metricsJson = await measureTrialQuality(
+        row,
+        runOutputPath as string,
+        ffmpegPath,
+        job,
+        bytes,
+        targetHit,
+      );
       if (job.cancelRequested) {
         discardPartial();
+        pump();
+        return;
+      }
+    } else {
+      metricsJson = baseMetricsJson({ outputBytes: bytes, durationMs: durationOf(row), targetHit });
+    }
+
+    if (runOutputPath !== null && finalOutputPath !== null) {
+      try {
+        commitOutput(runOutputPath, finalOutputPath, row.overwrite !== 0);
+      } catch (error) {
+        discardPartial();
+        const detail = error instanceof Error ? error.message : String(error);
+        const raced = detail === 'output_exists';
+        publish(
+          failTask(db, row.id, {
+            error: raced
+              ? makeError(
+                  'output_exists',
+                  'The output file appeared after this render was confirmed.',
+                  'Choose another output name, or pass --overwrite when creating the render.',
+                  { reason: 'output_appeared' },
+                )
+              : makeError(
+                  'output_not_writable',
+                  'The finished output could not be moved into place.',
+                  'Check the output directory permissions and whether the target file is locked.',
+                  { reason: 'output_commit_failed', detail },
+                ),
+            nowIso: new Date(now()).toISOString(),
+          }),
+        );
         pump();
         return;
       }
@@ -515,6 +620,11 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
       }
     }
     publish(done);
+    if (done !== null) {
+      // docs/spec.md §3.10: probe the deliverable after `done`; failure is a
+      // warning on the task, never a state change.
+      await recordOutputFacts(db, row, options.ffmpeg.ffprobe);
+    }
     if (job.kind === 'trial') {
       sweepTrialTemp();
     }
@@ -533,10 +643,17 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
     ffmpegPath: string,
     job: RunningJob,
     bytes: number,
+    targetHit: boolean | null,
   ): Promise<string | null> => {
     const context = measureContextFromStored(row.params_json, row.compile_meta_json);
     if (context === null) {
-      return null;
+      // The comparison chain cannot be proven (older rows, hand-written
+      // fixtures); fall back to the plain size/bitrate record.
+      return baseMetricsJson({
+        outputBytes: bytes,
+        durationMs: durationMsFromStored(row.compile_meta_json),
+        targetHit,
+      });
     }
     const durationMs = durationMsFromStored(row.compile_meta_json);
     const failure = (reason: string): string =>
@@ -545,6 +662,7 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
         durationMs,
         ssim: null,
         psnr: null,
+        targetHit,
         context,
         measuredAt: null,
         reason,
@@ -613,6 +731,7 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
       durationMs,
       ssim: parsed.ssim,
       psnr: parsed.psnr,
+      targetHit,
       context,
       measuredAt: new Date(now()).toISOString(),
     });
@@ -728,9 +847,9 @@ function settlesWithin(promise: Promise<unknown>, ms: number): Promise<void> {
 }
 
 /**
- * First lines of every attempt. The build/boot line is the anchor when a job
- * was started by an older binary than the one currently on disk: an error in
- * the log can always be traced back to the exact build that produced it.
+ * First lines of every run. The build/boot line is the anchor when a job was
+ * started by an older binary than the one currently on disk: an error in the
+ * log can always be traced back to the exact build that produced it.
  */
 function runHeader(
   row: TaskRow,
@@ -741,7 +860,7 @@ function runHeader(
 ): string[] {
   const commit = build.commit ? ` (${build.commit.slice(0, 12)})` : '';
   return [
-    `===== FFBeacon ${row.kind} ${row.id} | attempt ${row.attempt}/${MAX_TASK_ATTEMPTS} | ${new Date(nowMs).toISOString()} =====`,
+    `===== FFBeacon ${row.kind} ${row.id} | ${new Date(nowMs).toISOString()} =====`,
     `build ${build.version}${commit} | boot ${build.boot_id ?? 'unknown'} | ffmpeg ${ffmpegPath}`,
     `source ${row.source_path_snapshot ?? '-'}`,
     `output ${row.output_path ?? '-'}`,
@@ -804,6 +923,51 @@ function parseArgv(text: string | null): string[] | null {
   }
 }
 
+/**
+ * Reads the plan extras the runner acts on (docs/spec.md §3.9, ffmpeg.md §6.2):
+ * the stored `-pass 1` argv and whether quality metrics were requested.
+ */
+function compileMetaFlags(compileMetaJson: string | null): {
+  pass1Argv: string[] | null;
+  metricsRequested: boolean;
+} {
+  if (!compileMetaJson) {
+    return { pass1Argv: null, metricsRequested: false };
+  }
+  try {
+    const meta: unknown = JSON.parse(compileMetaJson);
+    if (typeof meta !== 'object' || meta === null) {
+      return { pass1Argv: null, metricsRequested: false };
+    }
+    const record = meta as Record<string, unknown>;
+    const pass1 = record.pass1_argv;
+    const pass1Argv =
+      Array.isArray(pass1) && pass1.every((item) => typeof item === 'string')
+        ? (pass1 as string[])
+        : null;
+    return { pass1Argv, metricsRequested: record.metrics === true };
+  } catch {
+    return { pass1Argv: null, metricsRequested: false };
+  }
+}
+
+function passlogPrefixOf(argv: string[]): string | null {
+  const index = argv.indexOf('-passlogfile');
+  const value = index >= 0 ? argv[index + 1] : undefined;
+  return typeof value === 'string' ? value : null;
+}
+
+/** Removes x264/x265 passlog artifacts written next to the shared prefix. */
+function removePasslogFiles(prefix: string): void {
+  for (const suffix of ['-0.log', '-0.log.mbtree']) {
+    try {
+      rmSync(`${prefix}${suffix}`, { force: true });
+    } catch {
+      // Best effort; a leftover log only costs a little temp space.
+    }
+  }
+}
+
 function durationOf(row: TaskRow): number | null {
   if (!row.compile_meta_json) {
     return null;
@@ -857,14 +1021,43 @@ function fileSize(path: string | null): number | null {
   }
 }
 
-function removeOutput(path: string | null): void {
-  if (!path) {
+function executionArgvFor(
+  argv: string[],
+  finalOutputPath: string | null,
+  runOutputPath: string | null,
+): string[] {
+  if (finalOutputPath === null || runOutputPath === null) {
+    return argv;
+  }
+  const next = [...argv];
+  const index = next.lastIndexOf(finalOutputPath);
+  if (index >= 0) {
+    next[index] = runOutputPath;
+  }
+  return next;
+}
+
+function commitOutput(tempPath: string, finalPath: string, overwrite: boolean): void {
+  if (!overwrite) {
+    // The confirmation re-checked this, so only a concurrent writer can hit it;
+    // renaming without a check would replace their file on POSIX.
+    if (existsSync(finalPath)) {
+      throw new Error('output_exists');
+    }
+    renameSync(tempPath, finalPath);
     return;
   }
   try {
-    rmSync(path, { force: true });
-  } catch {
-    // A locked partial file is removed by the next boot cleanup.
+    renameSync(tempPath, finalPath);
+    return;
+  } catch (error) {
+    // Windows can refuse to replace an existing target even though the caller
+    // asked for --overwrite; remove the old deliverable only in that case.
+    if (!existsSync(finalPath)) {
+      throw error;
+    }
+    rmSync(finalPath, { force: true });
+    renameSync(tempPath, finalPath);
   }
 }
 

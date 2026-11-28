@@ -8,16 +8,23 @@ export const verifyCheckNameSchema = z.enum([
   'duration',
   'bytes',
   'size_ratio',
+  'target_size',
 ]);
 export type VerifyCheckName = z.infer<typeof verifyCheckNameSchema>;
 
 /**
- * One output check. `ok` is null when the check could not be applied (unknown
- * source duration, mkv faststart): absent evidence is never turned into a pass.
+ * One output check (docs/spec.md §5.2 `verify`). `pass` and `fail` are
+ * evidence-backed results; `warn` reports a real observation that is not a
+ * broken output (size above the source, a missed size target);
+ * `not_applicable` means the check had no evidence — absent evidence is never
+ * turned into a pass.
  */
+export const verifySeveritySchema = z.enum(['pass', 'warn', 'fail', 'not_applicable']);
+export type VerifySeverity = z.infer<typeof verifySeveritySchema>;
+
 export const verifyCheckSchema = z.strictObject({
   name: verifyCheckNameSchema,
-  ok: z.boolean().nullable(),
+  severity: verifySeveritySchema,
   expected: z.string().nullable(),
   actual: z.string().nullable(),
 });
@@ -30,6 +37,7 @@ export const verifyDataSchema = z.strictObject({
   file_bytes: z.number().int().nonnegative().nullable(),
   source_bytes: z.number().int().nonnegative().nullable(),
   size_ratio: z.number().nullable(),
+  /** False only when a check is `fail`; warnings never fail the verification. */
   passed: z.boolean(),
   checks: z.array(verifyCheckSchema),
 });

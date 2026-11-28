@@ -21,12 +21,15 @@ export interface VerifyIo {
 
 const DURATION_TOLERANCE_MS = 1500;
 const DURATION_TOLERANCE_RATIO = 0.02;
+/** docs/spec.md §4.5: the same ±5% band the runner uses for `target_hit`. */
+const TARGET_TOLERANCE_RATIO = 0.05;
 
 interface ParamsView {
   video?: { codec?: string; pixel_format?: string };
   container?: string;
   faststart?: boolean;
   trim?: { start_ms?: number; end_ms?: number | null };
+  target_size_mb?: number | null;
 }
 
 /**
@@ -114,23 +117,35 @@ export async function verifyTask(
 
   checks.push({
     name: 'encoder',
-    ok: params?.video?.codec === undefined ? null : params.video.codec === facts.video_codec,
+    severity:
+      params?.video?.codec === undefined
+        ? 'not_applicable'
+        : params.video.codec === facts.video_codec
+          ? 'pass'
+          : 'fail',
     expected: params?.video?.codec ?? null,
     actual: facts.video_codec,
   });
   checks.push({
     name: 'pixel_format',
-    ok:
+    severity:
       params?.video?.pixel_format === undefined
-        ? null
-        : params.video.pixel_format === facts.pix_fmt,
+        ? 'not_applicable'
+        : params.video.pixel_format === facts.pix_fmt
+          ? 'pass'
+          : 'fail',
     expected: params?.video?.pixel_format ?? null,
     actual: facts.pix_fmt,
   });
   const actualContainer = normalizeContainer(facts.container, outputPath);
   checks.push({
     name: 'container',
-    ok: params?.container === undefined ? null : params.container === actualContainer,
+    severity:
+      params?.container === undefined
+        ? 'not_applicable'
+        : params.container === actualContainer
+          ? 'pass'
+          : 'fail',
     expected: params?.container ?? null,
     actual: actualContainer,
   });
@@ -139,7 +154,7 @@ export async function verifyTask(
     const actual = (io.moovBeforeMdat ?? readMoovBeforeMdat)(outputPath);
     checks.push({
       name: 'faststart',
-      ok: actual === null ? null : actual,
+      severity: actual === null ? 'not_applicable' : actual ? 'pass' : 'fail',
       expected: 'moov before mdat',
       actual: actual === null ? null : actual ? 'moov before mdat' : 'mdat before moov',
     });
@@ -150,14 +165,14 @@ export async function verifyTask(
     const tolerance = Math.max(DURATION_TOLERANCE_MS, expectedDuration * DURATION_TOLERANCE_RATIO);
     checks.push({
       name: 'duration',
-      ok: Math.abs(facts.duration_ms - expectedDuration) <= tolerance,
+      severity: Math.abs(facts.duration_ms - expectedDuration) <= tolerance ? 'pass' : 'fail',
       expected: `${expectedDuration} ms`,
       actual: `${facts.duration_ms} ms`,
     });
   } else {
     checks.push({
       name: 'duration',
-      ok: null,
+      severity: 'not_applicable',
       expected: expectedDuration === null ? null : `${expectedDuration} ms`,
       actual: facts.duration_ms === null ? null : `${facts.duration_ms} ms`,
     });
@@ -166,7 +181,8 @@ export async function verifyTask(
   const recordedBytes = row.output_bytes;
   checks.push({
     name: 'bytes',
-    ok: recordedBytes === null ? null : recordedBytes === stats.size,
+    severity:
+      recordedBytes === null ? 'not_applicable' : recordedBytes === stats.size ? 'pass' : 'fail',
     expected: recordedBytes === null ? null : `${recordedBytes} B`,
     actual: `${stats.size} B`,
   });
@@ -175,10 +191,24 @@ export async function verifyTask(
   const sizeRatio = sourceBytes !== null && sourceBytes > 0 ? stats.size / sourceBytes : null;
   checks.push({
     name: 'size_ratio',
-    ok: null,
+    // The output exists, so this always has evidence; a trial that grew the
+    // file is worth surfacing, but it is not a broken encode.
+    severity: sizeRatio === null ? 'not_applicable' : sizeRatio > 1 ? 'warn' : 'pass',
     expected: sourceBytes === null ? null : `${sourceBytes} B`,
     actual: sizeRatio === null ? `${stats.size} B` : `${stats.size} B (${formatRatio(sizeRatio)})`,
   });
+
+  const targetMb = params?.target_size_mb ?? null;
+  if (targetMb !== null && targetMb > 0 && stats.size > 0) {
+    const targetBytes = targetMb * 1024 * 1024;
+    const deviation = Math.abs(stats.size - targetBytes) / targetBytes;
+    checks.push({
+      name: 'target_size',
+      severity: deviation <= TARGET_TOLERANCE_RATIO ? 'pass' : 'warn',
+      expected: `${targetMb} MB (±5%)`,
+      actual: `${stats.size} B (${(deviation * 100).toFixed(1)}% off)`,
+    });
+  }
 
   return verifyDataSchema.parse({
     task_id: taskId,
@@ -187,7 +217,8 @@ export async function verifyTask(
     source_bytes: sourceBytes,
     size_ratio: sizeRatio,
     passed:
-      checks.every((check) => check.ok !== false) && checks.some((check) => check.ok === true),
+      checks.every((check) => check.severity !== 'fail') &&
+      checks.some((check) => check.severity === 'pass'),
     checks,
   });
 }

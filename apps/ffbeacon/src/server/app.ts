@@ -7,6 +7,7 @@ import {
   API_MEDIA_THUMBNAIL_PATH,
   API_TASK_CONFIRM_PATH,
   API_TASK_FILE_PATH,
+  API_TASK_PIN_PATH,
   API_TASK_REJECT_PATH,
   API_TASK_THUMBNAIL_PATH,
   API_TMP_CLEANUP_PATH,
@@ -40,14 +41,17 @@ import { cancelRoute } from './routes/cancel';
 import { doctorRoute } from './routes/doctor';
 import { eventsRoute } from './routes/events';
 import { fsRoute } from './routes/fs';
+import { inspectRoute } from './routes/inspect';
 import { taskLogRoute } from './routes/log';
 import { mediaFileRoute, mediaThumbnailRoute } from './routes/media';
+import { taskPinRoute } from './routes/pin';
 import { presetsRoute } from './routes/presets';
 import { probeRoute } from './routes/probe';
 import { rawRoute } from './routes/raw';
 import { renderRoute } from './routes/render';
 import { confirmRoute, rejectRoute } from './routes/review';
 import { settingsRoute } from './routes/settings';
+import { suggestRoute } from './routes/suggest';
 import { taskDetailRoute, taskFileRoute, taskListRoute, taskThumbnailRoute } from './routes/tasks';
 import { tmpCleanupRoute } from './routes/tmp';
 import { trialPreviewRoute, trialRoute } from './routes/trial';
@@ -55,6 +59,7 @@ import { verifyRoute } from './routes/verify';
 import type { TaskRunner } from './runner';
 import type { DoctorIo } from './service/doctor';
 import type { FsIo } from './service/fs';
+import type { InspectIo } from './service/inspect';
 import type { ProbeIo } from './service/probe';
 import type { RawIo } from './service/raw';
 import type { ThumbnailRunner } from './service/thumbnail';
@@ -67,6 +72,7 @@ export interface ServerDeps {
   fsIo?: FsIo;
   thumbnailRun?: ThumbnailRunner;
   doctorIo?: DoctorIo;
+  inspectIo?: InspectIo;
   rawIo?: RawIo;
   verifyIo?: VerifyIo;
 }
@@ -151,6 +157,8 @@ export function createApp(ctx: ServerContext): Hono {
     config: (c) => settingsRoute(c, ctx),
     doctor: (c) => doctorRoute(c, ctx),
     presets: (c) => presetsRoute(c, ctx),
+    suggest: (c) => suggestRoute(c, ctx),
+    inspect: (c) => inspectRoute(c, ctx),
     trial: (c) => trialRoute(c, ctx),
     render: (c) => renderRoute(c, ctx),
     cancel: (c) => cancelRoute(c, ctx),
@@ -298,6 +306,11 @@ export function createApp(ctx: ServerContext): Hono {
   app.post(API_TASK_CONFIRM_PATH, (c) => confirmRoute(c, ctx));
   app.use(API_TASK_REJECT_PATH, requireHumanSession);
   app.post(API_TASK_REJECT_PATH, (c) => rejectRoute(c, ctx));
+
+  // Pinning is a UI decision too (docs/spec.md §6.5): it protects artifacts
+  // from the retention sweep and lives outside the agent-facing registry.
+  app.use(API_TASK_PIN_PATH, requireHumanSession);
+  app.post(API_TASK_PIN_PATH, (c) => taskPinRoute(c, ctx));
 
   // Settings, presets, and review are human-only where the registry says so;
   // the auth middleware above already ran. Settings are readable with either

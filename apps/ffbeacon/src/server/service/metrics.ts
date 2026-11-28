@@ -74,11 +74,44 @@ export function parseMeasurement(stderr: string): MeasurementResult {
   };
 }
 
+export function targetSizeMbOf(paramsJson: string | null): number | null {
+  const params = objectOf(parseJson(paramsJson));
+  const target = params?.target_size_mb;
+  return typeof target === 'number' && target > 0 ? target : null;
+}
+
+/** docs/spec.md §4.5: hit means |output − target| / target ≤ 5%. */
+export function targetHitOf(outputBytes: number, targetMb: number | null): boolean | null {
+  if (targetMb === null || outputBytes <= 0) {
+    return null;
+  }
+  const targetBytes = targetMb * 1024 * 1024;
+  return Math.abs(outputBytes - targetBytes) / targetBytes <= 0.05;
+}
+
+/** The always-written shape (docs/spec.md §3.9): size and bitrate, no measurement. */
+export function baseMetricsJson(input: {
+  outputBytes: number;
+  durationMs: number | null;
+  targetHit: boolean | null;
+}): string {
+  return JSON.stringify({
+    output_bytes: input.outputBytes,
+    bitrate_kbps: bitrateKbps(input.outputBytes, input.durationMs),
+    ssim: null,
+    psnr: null,
+    reference: {},
+    target_hit: input.targetHit,
+    measured_at: null,
+  });
+}
+
 export function metricsJsonOf(input: {
   outputBytes: number;
   durationMs: number | null;
   ssim: number | null;
   psnr: number | null;
+  targetHit: boolean | null;
   context: MeasureContext;
   measuredAt: string | null;
   reason?: string;
@@ -93,6 +126,7 @@ export function metricsJsonOf(input: {
     ssim: input.ssim,
     psnr: input.psnr,
     reference,
+    target_hit: input.targetHit,
     measured_at: input.measuredAt,
   });
 }

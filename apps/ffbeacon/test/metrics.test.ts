@@ -108,6 +108,7 @@ describe('measurement output', () => {
           durationMs: 10_000,
           ssim: 0.99,
           psnr: 42,
+          targetHit: null,
           context: CONTEXT,
           measuredAt: '2026-11-23T00:00:00.000Z',
         }),
@@ -119,6 +120,7 @@ describe('measurement output', () => {
       ssim: 0.99,
       psnr: 42,
       reference: { measure_ctx: CONTEXT },
+      target_hit: null,
       measured_at: '2026-11-23T00:00:00.000Z',
     });
   });
@@ -131,6 +133,7 @@ describe('measurement output', () => {
           durationMs: 1_000,
           ssim: null,
           psnr: null,
+          targetHit: null,
           context: CONTEXT,
           measuredAt: null,
           reason: 'measure_failed',

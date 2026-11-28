@@ -8,6 +8,7 @@ import {
   type FfmpegInfo,
   PARAMS_CONTRACT,
   type ParamsInput,
+  SUGGEST_VERSION,
   type TaskBuild,
   type TrialPreviewData,
   type TrialPreviewItem,
@@ -21,7 +22,7 @@ import { currentBuild } from '../build';
 import { bumpSeq, withWriteTx } from '../db';
 import { AppError } from '../errors';
 import { dataPaths } from '../paths';
-import { getMediaById, type MediaRow, mediaFactsOf } from '../repo/media';
+import { mediaFactsOf } from '../repo/media';
 import { getPresetByName } from '../repo/presets';
 import {
   findReusableTrial,
@@ -32,7 +33,9 @@ import {
 import type { EventBus } from '../sse';
 import { measureContextOf } from './metrics';
 import { expandOrThrow, paramsHashFor } from './params';
-import { type ProbeIo, probeMedia } from './probe';
+import type { ProbeIo } from './probe';
+import { resolveMedia } from './resolve-media';
+import { suggestTiers } from './suggest';
 import { publishTask } from './task-events';
 import { trialTempUsage } from './tmp';
 
@@ -146,11 +149,30 @@ export async function createTrials(
   }
 
   const preset = request.preset !== undefined ? resolvePreset(db, request.preset) : null;
-  const paramsInputs: unknown[] = preset
-    ? [preset.params]
-    : Array.isArray(request.params)
-      ? request.params
-      : [request.params];
+  // `--auto` (docs/spec.md §3.4): the suggest tiers become one trial each.
+  // The tier params are already expanded, and the suggestion version joins the
+  // dedupe key (plan.md M3 #2) so an algorithm change cannot silently reuse
+  // rows suggested by an older generation.
+  let autoVersion: number | null = null;
+  let expandedParams: ExpandedParams[];
+  if (request.auto) {
+    const suggestions = await suggestTiers(
+      db,
+      { media_id: media.id },
+      { ffmpeg: runtime.ffmpeg, capabilities: runtime.capabilities ?? null },
+    );
+    autoVersion = SUGGEST_VERSION;
+    expandedParams = suggestions.tiers.map((tier) => tier.params);
+  } else {
+    const paramsInputs: unknown[] = preset
+      ? [preset.params]
+      : Array.isArray(request.params)
+        ? request.params
+        : [request.params];
+    expandedParams = paramsInputs.map((input) =>
+      expandOrThrow(input, { duration_ms: facts.duration_ms, facts }),
+    );
+  }
 
   const groupId = request.group ?? `g_${randomId(12)}`;
   const createdAt = new Date(now()).toISOString();
@@ -162,8 +184,7 @@ export async function createTrials(
   // batch join them as soon as they are planned.
   let reservedBytes = queuedTrialReserveBytes(db);
 
-  for (const input of paramsInputs) {
-    const params = expandOrThrow(input, { duration_ms: facts.duration_ms });
+  for (const params of expandedParams) {
     const paramsHash = paramsHashFor(params);
     const taskId = `t_${randomId(14)}`;
     const outputPath = trialOutputPath(runtime.dataDir, taskId, params.container);
@@ -175,6 +196,7 @@ export async function createTrials(
       ffmpegPath,
       ffmpegVersion: runtime.ffmpeg.version,
       capabilities: runtime.capabilities ?? null,
+      passlogBase: join(dataPaths(runtime.dataDir).tmpDir, taskId),
     });
     if (!compiled.ok) {
       throw new AppError(
@@ -186,15 +208,20 @@ export async function createTrials(
     }
 
     // The comparison chain comes from the compiler, so dedupe can only reuse a
-    // trial measured against the same reference geometry (interface.md §3).
+    // trial measured against the same reference geometry. `measure_ctx` only
+    // participates when metrics were requested (docs/spec.md §3.8), and the
+    // metric shape of the old row must match the request.
     if (request.dedupe && media.fingerprint_sha256 !== null) {
+      const measure = request.metrics ? measureContextOf(params, compiled.compiled.filters) : null;
       const reused = findReusableTrial(db, {
         fingerprint: media.fingerprint_sha256,
         params_hash: paramsHash,
         params_contract: PARAMS_CONTRACT,
         ffmpeg_version: runtime.ffmpeg.version,
         capability_digest: compiled.compiled.capability_digest,
-        measure_ctx: measureContextOf(params, compiled.compiled.filters),
+        metrics: request.metrics,
+        measure_ctx: measure ?? { version: 0, sample_ranges: [], reference_chain: '' },
+        auto_version: autoVersion,
       });
       if (reused) {
         results.push({
@@ -228,8 +255,12 @@ export async function createTrials(
         ffmpeg_path: compiled.compiled.ffmpeg_path,
         ffmpeg_version: compiled.compiled.ffmpeg_version,
         capability_digest: compiled.compiled.capability_digest,
+        suggest_version: autoVersion,
         duration_ms: compiled.duration_ms,
         warnings: compiled.warnings,
+        // docs/spec.md §3.9: the runner measures only when asked.
+        metrics: request.metrics,
+        pass1_argv: compiled.pass1?.argv ?? null,
         build: runtime.build ?? currentBuild(),
       }),
       warningsJson: JSON.stringify(compiled.warnings),
@@ -316,15 +347,29 @@ export async function previewTrials(
   }
 
   const preset = request.preset !== undefined ? resolvePreset(db, request.preset) : null;
-  const paramsInputs: unknown[] = preset
-    ? [preset.params]
-    : Array.isArray(request.params)
-      ? request.params
-      : [request.params];
+  // Same candidate set as `createTrials`, so an `--auto` preview shows exactly
+  // the tiers that an enqueue would create.
+  let expandedParams: ExpandedParams[];
+  if (request.auto) {
+    const suggestions = await suggestTiers(
+      db,
+      { media_id: media.id },
+      { ffmpeg: runtime.ffmpeg, capabilities: runtime.capabilities ?? null },
+    );
+    expandedParams = suggestions.tiers.map((tier) => tier.params);
+  } else {
+    const paramsInputs: unknown[] = preset
+      ? [preset.params]
+      : Array.isArray(request.params)
+        ? request.params
+        : [request.params];
+    expandedParams = paramsInputs.map((input) =>
+      expandOrThrow(input, { duration_ms: facts.duration_ms, facts }),
+    );
+  }
 
   const items: TrialPreviewItem[] = [];
-  for (const input of paramsInputs) {
-    const params = expandOrThrow(input, { duration_ms: facts.duration_ms });
+  for (const params of expandedParams) {
     // The real id is minted at enqueue; the placeholder keeps the compiled
     // command and warning set identical apart from the last argument.
     const outputPath = trialOutputPath(runtime.dataDir, 'preview', params.container);
@@ -336,6 +381,7 @@ export async function previewTrials(
       ffmpegPath,
       ffmpegVersion: runtime.ffmpeg.version,
       capabilities: runtime.capabilities ?? null,
+      passlogBase: join(dataPaths(runtime.dataDir).tmpDir, 'preview'),
     });
     if (!compiled.ok) {
       throw new AppError(
@@ -356,42 +402,6 @@ export async function previewTrials(
   }
 
   return { media_id: media.id, items };
-}
-
-/** Shared by trial and render: `media_id` or a synchronously probed `source`. */
-export async function resolveMedia(
-  db: Database,
-  request: { media_id?: string; source?: string },
-  runtime: { ffmpeg: FfmpegInfo; probeIo?: ProbeIo },
-): Promise<MediaRow> {
-  if (request.media_id !== undefined) {
-    const media = getMediaById(db, request.media_id);
-    if (!media) {
-      throw new AppError(
-        'not_found',
-        'The requested media does not exist.',
-        'Probe the source first, or use --source so the server probes it.',
-        { reason: 'media_not_found' },
-      );
-    }
-    return media;
-  }
-  const probed = await probeMedia(
-    db,
-    { path: request.source as string, refresh: false },
-    { ffprobePath: runtime.ffmpeg.ffprobe },
-    runtime.probeIo,
-  );
-  const media = getMediaById(db, probed.media_id);
-  if (!media) {
-    throw new AppError(
-      'not_found',
-      'The probed media row disappeared before the trial was created.',
-      'Probe the source again.',
-      { reason: 'media_not_found' },
-    );
-  }
-  return media;
 }
 
 export function resolvePreset(

@@ -3,9 +3,10 @@ import {
   type MediaFacts,
   type ParamsInput,
   type PresetSummary,
+  type SuggestData,
   type TrialPreviewData,
 } from '@ffbeacon/contract';
-import { CheckCircle2, Sparkles } from 'lucide-react';
+import { CheckCircle2, Sparkles, Wand2 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -16,7 +17,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ApiError, createTrial, fetchPresets, previewTrial, toApiError } from '../lib/api';
+import {
+  ApiError,
+  apiFieldIssues,
+  createTrial,
+  fetchPresets,
+  fetchSuggest,
+  previewTrial,
+  toApiError,
+} from '../lib/api';
 import {
   describeExpanded,
   draftToInput,
@@ -29,11 +38,12 @@ import {
 } from '../lib/paramsDraft';
 import { isProbing, type MediaState } from '../lib/useMediaProbe';
 import { AiImportDialog } from './ai-import-dialog';
+import { AutoSuggestDialog } from './auto-suggest-dialog';
 import { ConfirmDialog } from './confirm-dialog';
+import { Panel } from './layout';
 import { type DraftPatch, ParamsEditor } from './params-editor';
 import { PresetManagerDialog } from './preset-manager-dialog';
 import { formatBytes, formatDuration } from './source-panel';
-import { Panel } from './layout';
 
 interface TrialFormProps {
   media: MediaState;
@@ -58,7 +68,7 @@ interface ConfirmSnapshot {
   previews: TrialPreviewData[];
 }
 
-type Phase = 'idle' | 'previewing' | 'creating';
+type Phase = 'idle' | 'previewing' | 'creating' | 'suggesting';
 
 /** Radix Select reserves the empty string; this stands for "no preset". */
 const NO_PRESET = '__none';
@@ -78,6 +88,8 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
   const [presetError, setPresetError] = useState<string | null>(null);
   const [managerOpen, setManagerOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmSnapshot | null>(null);
+  const [autoSuggest, setAutoSuggest] = useState<SuggestData | null>(null);
+  const [autoName, setAutoName] = useState('');
   const [apiError, setApiError] = useState<ApiError | null>(null);
   const [outcome, setOutcome] = useState<CreateOutcome | null>(null);
   const submitting = useRef(false);
@@ -208,6 +220,54 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     }
   };
 
+  /** `trial --auto`: suggest picks 2-3 tiers; the sheet confirms before enqueue. */
+  const startAuto = async (): Promise<void> => {
+    const single = targets.length === 1 ? targets[0] : null;
+    if (single === undefined || single === null || pending || busy) {
+      return;
+    }
+    setPhase('suggesting');
+    setApiError(null);
+    setOutcome(null);
+    setAutoName(single.name);
+    try {
+      setAutoSuggest(await fetchSuggest({ media_id: single.mediaId }));
+    } catch (cause) {
+      setApiError(toApiError(cause));
+    } finally {
+      setPhase('idle');
+    }
+  };
+
+  const createAuto = async (): Promise<void> => {
+    if (submitting.current || autoSuggest === null) {
+      return;
+    }
+    submitting.current = true;
+    setPhase('creating');
+    try {
+      const result = await createTrial({
+        media_id: autoSuggest.media_id,
+        auto: true,
+        dedupe: true,
+        created_by: 'user',
+      });
+      setOutcome({
+        createdIds: result.tasks.map((task) => task.id),
+        reused: result.tasks.filter((task) => task.reused_from !== null).length,
+        failures: [],
+      });
+      setAutoSuggest(null);
+      onCreated();
+    } catch (cause) {
+      setApiError(toApiError(cause));
+      setAutoSuggest(null);
+    } finally {
+      setPhase('idle');
+      submitting.current = false;
+    }
+  };
+
   const create = async (): Promise<void> => {
     if (submitting.current || confirm === null) {
       return;
@@ -252,17 +312,19 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
       ? '创建中…'
       : phase === 'previewing'
         ? '生成预览…'
-        : pending
-          ? '等待探测完成'
-          : targets.length === 0
-            ? media.status === 'empty'
-              ? '先选择源文件'
-              : allFailed
-                ? '没有可入队的文件'
-                : '先探测源文件'
-            : targets.length > 1
-              ? `预览并创建 ${targets.length} 个任务`
-              : '预览并确认';
+        : phase === 'suggesting'
+          ? '生成候选…'
+          : pending
+            ? '等待探测完成'
+            : targets.length === 0
+              ? media.status === 'empty'
+                ? '先选择源文件'
+                : allFailed
+                  ? '没有可入队的文件'
+                  : '先探测源文件'
+              : targets.length > 1
+                ? `预览并创建 ${targets.length} 个任务`
+                : '预览并确认';
 
   const buttonHint = pending
     ? digest.files === 0
@@ -286,6 +348,21 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
         description="逐项核对；预览确认后才入队"
         actions={
           <>
+            <Button
+              variant="outline"
+              size="sm"
+              className="gap-1.5"
+              disabled={pending || busy || targets.length !== 1}
+              title={
+                targets.length !== 1
+                  ? '自动三档按单个文件给出候选；多文件请用同一套参数预览'
+                  : '按源特征生成三档候选，确认后创建试编码'
+              }
+              onClick={() => void startAuto()}
+            >
+              <Wand2 className="text-brand" />
+              自动三档
+            </Button>
             <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setAiOpen(true)}>
               <Sparkles className="text-brand" />
               AI 建议
@@ -433,6 +510,16 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
           creating={phase === 'creating'}
           onClose={() => setConfirm(null)}
           onConfirm={() => void create()}
+        />
+      ) : null}
+
+      {autoSuggest !== null ? (
+        <AutoSuggestDialog
+          suggest={autoSuggest}
+          name={autoName}
+          creating={phase === 'creating'}
+          onClose={() => setAutoSuggest(null)}
+          onConfirm={() => void createAuto()}
         />
       ) : null}
     </div>
@@ -618,7 +705,7 @@ async function previewTargets(
 }
 
 function ErrorBlock({ error }: { error: ApiError }) {
-  const fields = paramFieldIssues(error.details);
+  const fields = apiFieldIssues(error.details);
   return (
     <Alert variant="destructive">
       <AlertTitle>{error.message}</AlertTitle>
@@ -673,24 +760,6 @@ function CreatedBlock({ outcome }: { outcome: CreateOutcome }) {
       ) : null}
     </div>
   );
-}
-
-function paramFieldIssues(details: Record<string, unknown>): { field: string; reason: string }[] {
-  const raw = details.fields;
-  if (!Array.isArray(raw)) {
-    return [];
-  }
-  const issues: { field: string; reason: string }[] = [];
-  for (const item of raw) {
-    if (typeof item !== 'object' || item === null) {
-      continue;
-    }
-    const record = item as Record<string, unknown>;
-    if (typeof record.field === 'string' && typeof record.reason === 'string') {
-      issues.push({ field: record.field, reason: record.reason });
-    }
-  }
-  return issues;
 }
 
 function fileNameOf(path: string): string {

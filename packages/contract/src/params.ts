@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { PARAMS_CONTRACT } from './constants';
 
 /**
- * `--params` contract (interface.md §5.1).
+ * `--params` contract (docs/spec.md §4).
  *
  * Two shapes live here:
  * - `paramsInputSchema` — what a caller may send: every field optional, unknown
@@ -28,6 +28,10 @@ export type VideoResolution = z.infer<typeof videoResolutionSchema>;
 
 export const videoPixelFormatSchema = z.enum(['yuv420p', 'yuv420p10le']);
 export type VideoPixelFormat = z.infer<typeof videoPixelFormatSchema>;
+
+/** HDR tone-mapping selection; only HDR sources are affected (docs/spec.md §4.3). */
+export const videoTonemapSchema = z.enum(['auto', 'none', 'bt2390', 'hable']);
+export type VideoTonemap = z.infer<typeof videoTonemapSchema>;
 
 export const audioModeSchema = z.enum(['encode', 'copy', 'none']);
 export type AudioMode = z.infer<typeof audioModeSchema>;
@@ -145,6 +149,7 @@ export const videoParamsInputSchema = z.strictObject({
   resolution: videoResolutionSchema.optional(),
   fps: z.number().min(0.1).max(240).nullable().optional(),
   pixel_format: videoPixelFormatSchema.optional(),
+  tonemap: videoTonemapSchema.optional(),
   advanced: videoAdvancedSchema.optional(),
 });
 export type VideoParamsInput = z.infer<typeof videoParamsInputSchema>;
@@ -170,6 +175,7 @@ export const paramsInputSchema = z.strictObject({
   faststart: z.boolean().optional(),
   subtitles: subtitlesModeSchema.optional(),
   trim: trimParamsInputSchema.optional(),
+  target_size_mb: z.number().min(1).max(102_400).nullable().optional(),
 });
 export type ParamsInput = z.infer<typeof paramsInputSchema>;
 
@@ -182,6 +188,7 @@ export const expandedVideoParamsSchema = z.strictObject({
   resolution: videoResolutionSchema,
   fps: z.number().nullable(),
   pixel_format: videoPixelFormatSchema,
+  tonemap: videoTonemapSchema,
   advanced: videoAdvancedSchema,
 });
 export type ExpandedVideoParams = z.infer<typeof expandedVideoParamsSchema>;
@@ -203,6 +210,7 @@ export const expandedParamsSchema = z.strictObject({
     start_ms: z.number().int().nonnegative(),
     end_ms: z.number().int().nullable(),
   }),
+  target_size_mb: z.number().min(1).max(102_400).nullable(),
 });
 export type ExpandedParams = z.infer<typeof expandedParamsSchema>;
 
@@ -214,6 +222,8 @@ export interface ParamsFieldIssue {
 export interface ParamsContext {
   /** Source duration; enables the `end_ms <= duration` rule. */
   duration_ms?: number | null;
+  /** First source audio track bitrate in kbps; feeds target-size reachability. */
+  source_audio_bitrate_kbps?: number | null;
 }
 
 export type ExpandParamsResult =
@@ -239,6 +249,7 @@ export const DEFAULT_PARAMS: ExpandedParams = {
     resolution: 'source',
     fps: null,
     pixel_format: 'yuv420p',
+    tonemap: 'auto',
     advanced: {},
   },
   audio: { mode: 'encode', codec: 'aac', bitrate: 128000 },
@@ -246,6 +257,7 @@ export const DEFAULT_PARAMS: ExpandedParams = {
   faststart: true,
   subtitles: 'none',
   trim: { start_ms: 0, end_ms: null },
+  target_size_mb: null,
 };
 
 /**
@@ -267,19 +279,32 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
 
   const codec: VideoCodec = video.codec ?? DEFAULT_PARAMS.video.codec;
   const bitrate = video.bitrate ?? null;
-  // A caller who chooses bitrate must not also receive the codec's default
-  // quality; omission of quality is what selects the codec default.
-  const quality =
-    video.quality === undefined
-      ? bitrate === null
-        ? QUALITY_DEFAULT[codec]
-        : null
-      : video.quality;
-  if (quality === null && bitrate === null) {
-    fields.push({ field: 'video.quality', reason: 'quality_or_bitrate_required' });
-  } else if (quality !== null && bitrate !== null) {
+  const targetSize = value.target_size_mb ?? null;
+  // docs/spec.md §4.2: at most one of quality / bitrate / target_size_mb is
+  // set; when all are empty the encoder default quality applies. A target
+  // size overrides quality entirely (ffmpeg.md §6.3: no CRF mapping).
+  const qualityRequested = video.quality !== undefined && video.quality !== null;
+  const explicitQuality: number | null = video.quality ?? null;
+  let quality: number | null;
+  if (targetSize !== null) {
+    quality = null;
+    if (qualityRequested) {
+      fields.push({ field: 'video.quality', reason: 'exclusive_with_target_size' });
+    }
+    if (bitrate !== null) {
+      fields.push({ field: 'video.bitrate', reason: 'exclusive_with_target_size' });
+    }
+  } else if (qualityRequested && bitrate !== null) {
+    quality = explicitQuality;
     fields.push({ field: 'video.quality', reason: 'quality_and_bitrate_exclusive' });
-  } else if (quality !== null && quality > QUALITY_MAX[codec]) {
+  } else if (qualityRequested) {
+    quality = explicitQuality;
+  } else {
+    // A caller who chooses bitrate must not also receive the codec's default
+    // quality; omission of quality is what selects the codec default.
+    quality = bitrate === null ? QUALITY_DEFAULT[codec] : null;
+  }
+  if (quality !== null && quality > QUALITY_MAX[codec]) {
     fields.push({ field: 'video.quality', reason: `above_${QUALITY_MAX[codec]}_for_${codec}` });
   }
 
@@ -331,6 +356,34 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
     fields.push({ field: 'subtitles', reason: 'copy_requires_mkv' });
   }
 
+  if (targetSize !== null) {
+    // ffmpeg.md §6.1: total kbps = mb * 8192 / s; video kbps subtracts the
+    // audio rate and 1% container overhead. Only checkable with a known
+    // duration; the compiler re-checks authoritatively at compile time.
+    const durationS =
+      typeof context.duration_ms === 'number' && context.duration_ms > 0
+        ? context.duration_ms / 1000
+        : null;
+    if (durationS !== null) {
+      const audioKbps =
+        audioMode === 'encode'
+          ? (audioBitrate ?? 0) / 1000
+          : audioMode === 'copy'
+            ? (context.source_audio_bitrate_kbps ?? 0)
+            : 0;
+      const videoKbps = ((targetSize * 8192) / durationS) * 0.99 - audioKbps;
+      if (videoKbps <= 0) {
+        fields.push({ field: 'target_size_mb', reason: 'target_too_small' });
+        hint ??=
+          'The target size is too small for this duration and audio rate; raise target_size_mb or trim the source.';
+      } else if (videoKbps > 1_000_000) {
+        fields.push({ field: 'target_size_mb', reason: 'target_too_large' });
+        hint ??=
+          'The derived video bitrate exceeds what the bitrate field accepts; lower target_size_mb.';
+      }
+    }
+  }
+
   const startMs = trim.start_ms ?? 0;
   const endMs = trim.end_ms ?? null;
   if (endMs !== null && endMs <= startMs) {
@@ -360,6 +413,7 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
         resolution: video.resolution ?? DEFAULT_PARAMS.video.resolution,
         fps: video.fps ?? null,
         pixel_format: pixelFormat,
+        tonemap: video.tonemap ?? DEFAULT_PARAMS.video.tonemap,
         advanced,
       },
       audio: { mode: audioMode, codec: audioCodec, bitrate: audioBitrate },
@@ -367,6 +421,7 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
       faststart: value.faststart ?? DEFAULT_PARAMS.faststart,
       subtitles,
       trim: { start_ms: startMs, end_ms: endMs },
+      target_size_mb: targetSize,
     },
   };
 }

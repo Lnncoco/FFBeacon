@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 
 export interface DataDirInput {
   portable: boolean;
@@ -71,5 +71,27 @@ export function dataPaths(root: string): DataPaths {
 export function ensureDataDirs(paths: DataPaths): void {
   for (const dir of [paths.root, paths.dbDir, paths.logsDir, paths.rawLogsDir, paths.tmpDir]) {
     mkdirSync(dir, { recursive: true });
+  }
+}
+
+/**
+ * The encoder writes beside the deliverable, never onto it, so a failure or a
+ * kill can never truncate a file the user already had.
+ */
+export function partialOutputPath(outputPath: string, taskId: string): string {
+  const extension = extname(outputPath);
+  const stem = basename(outputPath, extension);
+  return join(dirname(outputPath), `.${stem}.${taskId}.partial${extension}`);
+}
+
+/** Best effort: a locked partial is retried by the next boot cleanup. */
+export function removePartialOutput(outputPath: string | null, taskId: string): void {
+  if (outputPath === null) {
+    return;
+  }
+  try {
+    rmSync(partialOutputPath(outputPath, taskId), { force: true });
+  } catch {
+    // The task state is already decided; a locked file must not change it.
   }
 }

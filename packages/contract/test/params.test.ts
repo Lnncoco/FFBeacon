@@ -7,6 +7,7 @@ import {
   findBuiltinPreset,
   PARAMS_CONTRACT,
   paramsInputSchema,
+  QUALITY_DEFAULT,
   videoAdvancedSchema,
 } from '../src/index';
 
@@ -69,9 +70,14 @@ describe('params validation matrix', () => {
   });
 
   test('quality and bitrate are exactly one non-null after defaults', () => {
-    expect(fieldsOf({ video: { quality: null } })).toEqual([
-      'video.quality:quality_or_bitrate_required',
-    ]);
+    // docs/spec.md §4.2: all three empty expands to the encoder default
+    // quality; an explicit `quality: null` is the same as omitting the field.
+    const defaulted = expandParams({ video: { quality: null } });
+    expect(defaulted.ok).toBe(true);
+    if (defaulted.ok) {
+      expect(defaulted.params.video.quality).toBe(QUALITY_DEFAULT.h264);
+      expect(defaulted.params.video.bitrate).toBeNull();
+    }
     expect(fieldsOf({ video: { quality: 20, bitrate: 2_000_000 } })).toEqual([
       'video.quality:quality_and_bitrate_exclusive',
     ]);
@@ -222,11 +228,7 @@ describe('params validation matrix', () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) {
-      expect(result.fields.map((field) => field.field)).toEqual([
-        'video.quality',
-        'subtitles',
-        'trim.end_ms',
-      ]);
+      expect(result.fields.map((field) => field.field)).toEqual(['subtitles', 'trim.end_ms']);
     }
   });
 });

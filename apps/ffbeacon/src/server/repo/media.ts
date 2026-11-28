@@ -4,6 +4,7 @@ import { type MediaFacts, mediaFactsSchema } from '@ffbeacon/contract';
 export interface MediaRow {
   id: string;
   seq: number;
+  kind: string;
   path: string;
   real_path: string;
   size: number;
@@ -16,6 +17,8 @@ export interface MediaRow {
 
 export interface MediaWrite {
   id: string;
+  /** `source` for probed inputs, `output` for finished deliverables (spec §3.10). */
+  kind: string;
   path: string;
   real_path: string;
   size: number;
@@ -51,11 +54,12 @@ export function getMediaById(db: Database, id: string): MediaRow | null {
 export function insertMedia(db: Database, seq: number, value: MediaWrite): MediaRow {
   db.run(
     `INSERT INTO media
-       (id, seq, path, real_path, size, mtime_ms, fingerprint_sha256, facts_json, probed_at, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, seq, kind, path, real_path, size, mtime_ms, fingerprint_sha256, facts_json, probed_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       value.id,
       seq,
+      value.kind,
       value.path,
       value.real_path,
       value.size,

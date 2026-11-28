@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { DB_SCHEMA_VERSION } from '@ffbeacon/contract';
+import { DB_SCHEMA_VERSION, PARAMS_CONTRACT } from '@ffbeacon/contract';
 import { bumpSeq, openDatabase, readCounts, readMeta, withWriteTx } from '../src/server/db';
 
 const cleanups: Array<() => void> = [];
@@ -34,7 +34,7 @@ describe('meta.seq', () => {
     expect(readMeta(db)).toEqual({
       seq: 0,
       schema_version: DB_SCHEMA_VERSION,
-      params_contract: 1,
+      params_contract: PARAMS_CONTRACT,
     });
   });
 
@@ -137,8 +137,13 @@ describe('schema migration to version 2', () => {
     const db = openDatabase(file);
     cleanups.push(() => db.close());
 
-    expect(readMeta(db)).toEqual({ seq: 7, schema_version: DB_SCHEMA_VERSION, params_contract: 1 });
-    expect(DB_SCHEMA_VERSION).toBe(4);
+    // The migration also moves meta.params_contract to the current contract.
+    expect(readMeta(db)).toEqual({
+      seq: 7,
+      schema_version: DB_SCHEMA_VERSION,
+      params_contract: PARAMS_CONTRACT,
+    });
+    expect(DB_SCHEMA_VERSION).toBe(5);
 
     const tables = db
       .query<{ name: string }, []>(

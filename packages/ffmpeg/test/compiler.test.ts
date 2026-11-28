@@ -35,7 +35,7 @@ const baseFacts: CompileFacts = {
     range: 'tv',
   },
   video_codec: 'h264',
-  audio: [{ codec: 'aac' }],
+  audio: [{ codec: 'aac', bitrate: 128000 }],
   subtitle_count: 0,
 };
 
@@ -46,6 +46,7 @@ function params(overrides: {
   faststart?: boolean;
   subtitles?: CompileParams['subtitles'];
   trim?: CompileParams['trim'];
+  target_size_mb?: number | null;
 }): CompileParams {
   return {
     video: {
@@ -57,6 +58,7 @@ function params(overrides: {
       resolution: 'source',
       fps: null,
       pixel_format: 'yuv420p',
+      tonemap: 'auto',
       advanced: {},
       ...overrides.video,
     },
@@ -70,6 +72,7 @@ function params(overrides: {
     faststart: overrides.faststart ?? true,
     subtitles: overrides.subtitles ?? 'none',
     trim: overrides.trim ?? { start_ms: 0, end_ms: null },
+    target_size_mb: overrides.target_size_mb ?? null,
   };
 }
 
@@ -158,7 +161,7 @@ describe('trial compiler argv (design.md §6)', () => {
       quality_value: 23,
       speed_option: '-preset',
       speed_value: 'medium',
-      compiler_version: 1,
+      compiler_version: 2,
       ffmpeg_version: '9.0',
       capability_digest: null,
       filters: [],
@@ -240,6 +243,99 @@ describe('trial compiler argv (design.md §6)', () => {
     expect(flags).toContainEqual(['-g', '48']);
     expect(flags).toContainEqual(['-bf', '3']);
     expect(flags).toContainEqual(['-refs', '4']);
+  });
+});
+
+describe('trial compiler target size (docs/ffmpeg.md §6)', () => {
+  const targetParams = (): CompileParams => params({ target_size_mb: 8, video: { quality: null } });
+
+  test('a software target-size plan compiles pass 2 plus a pass-1 analysis run', () => {
+    const result = compileTrial({
+      facts: baseFacts,
+      params: targetParams(),
+      sourcePath,
+      outputPath,
+      ffmpegPath,
+      ffmpegVersion: '9.0',
+      capabilities: null,
+      passlogBase: 'C:/data/tmp/t_1',
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    // 8 MB over 10 s at 99% minus 128 kbps audio → 6360 kbps video.
+    expect(pairs(result.argv)).toContainEqual(['-b:v', '6360000']);
+    expect(pairs(result.argv)).toContainEqual(['-pass', '2']);
+    expect(pairs(result.argv)).toContainEqual(['-passlogfile', 'C:/data/tmp/t_1']);
+    expect(result.argv.at(-1)).toBe(outputPath);
+    expect(result.pass1).not.toBeNull();
+    if (result.pass1) {
+      expect(result.pass1.passlog_prefix).toBe('C:/data/tmp/t_1');
+      expect(pairs(result.pass1.argv)).toContainEqual(['-pass', '1']);
+      expect(pairs(result.pass1.argv)).toContainEqual(['-passlogfile', 'C:/data/tmp/t_1']);
+      expect(pairs(result.pass1.argv)).toContainEqual(['-f', 'null']);
+      expect(result.pass1.argv.at(-1)).toBe('-');
+      expect(result.pass1.argv).toContain('-an');
+      // Muxer-only flags and the real output path never reach the null muxer.
+      expect(result.pass1.argv).not.toContain('-movflags');
+      expect(result.pass1.argv).not.toContain(outputPath);
+    }
+  });
+
+  test('a hardware target-size encode stays single-pass and warns', () => {
+    const result = compile(
+      params({ target_size_mb: 8, video: { quality: null, hwaccel: 'nvenc' } }),
+      {},
+      outputPath,
+      snapshot({ h264_nvenc: true }),
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.argv).not.toContain('-pass');
+    expect(result.pass1).toBeUndefined();
+    expect(result.warnings.map((warning) => warning.code)).toContain('two_pass_unsupported');
+  });
+
+  test('without a passlog base the plan stays single-pass', () => {
+    const result = compile(targetParams());
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.argv).not.toContain('-pass');
+      expect(result.pass1).toBeUndefined();
+    }
+  });
+
+  test('an unknown duration cannot plan a target size', () => {
+    const result = compile(targetParams(), { duration_ms: null });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('parameter_invalid');
+      expect(result.error.details.fields).toEqual([
+        { field: 'target_size_mb', reason: 'duration_required' },
+      ]);
+    }
+  });
+
+  test('unreachable targets are rejected with parameter_invalid', () => {
+    const tooSmall = compile(targetParams(), { duration_ms: 3_600_000 });
+    expect(tooSmall.ok).toBe(false);
+    if (!tooSmall.ok) {
+      expect(tooSmall.error.details.fields).toEqual([
+        { field: 'target_size_mb', reason: 'target_too_small' },
+      ]);
+    }
+    const huge = compile(params({ target_size_mb: 102400, video: { quality: null } }), {
+      duration_ms: 10_000,
+    });
+    expect(huge.ok).toBe(false);
+    if (!huge.ok) {
+      expect(huge.error.details.fields).toEqual([
+        { field: 'target_size_mb', reason: 'target_too_large' },
+      ]);
+    }
   });
 });
 
@@ -325,17 +421,54 @@ describe('trial compiler geometry', () => {
   });
 });
 
-describe('trial compiler source-feature policy (interface.md §5.6)', () => {
-  test('HDR is a hard error, never a silent conversion', () => {
-    const result = compile(params({}), {
-      hdr: true,
-      color: { primaries: 'bt2020', transfer: 'smpte2084', matrix: 'bt2020nc', range: 'tv' },
-    });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.code).toBe('hdr_unsupported');
-      expect(result.error.hint).toContain('SDR');
+describe('trial compiler source-feature policy (docs/spec.md §4.7)', () => {
+  const hdrFacts = {
+    hdr: true,
+    pix_fmt: 'yuv420p10le',
+    bit_depth: 10,
+    color: { primaries: 'bt2020', transfer: 'smpte2084', matrix: 'bt2020nc', range: 'tv' },
+  };
+
+  test('HDR sources tonemap to SDR by default; none keeps 10-bit (docs/spec.md §4.3)', () => {
+    const auto = compile(params({}), hdrFacts);
+    expect(auto.ok).toBe(true);
+    if (auto.ok) {
+      expect(valueAfter(auto.argv, '-vf')).toBe(
+        'zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p',
+      );
+      expect(valueAfter(auto.argv, '-pix_fmt')).toBe('yuv420p');
     }
+    // A 10-bit HDR source tonemapped into the default 8-bit output is also a
+    // depth reduction (docs/spec.md §7.2).
+    expect(warningsOf(params({}), hdrFacts)).toEqual(['hdr_tonemapped', 'bit_depth_reduced']);
+
+    const bt2390 = compile(params({ video: { tonemap: 'bt2390' } }), hdrFacts);
+    expect(bt2390.ok).toBe(true);
+    if (bt2390.ok) {
+      expect(valueAfter(bt2390.argv, '-vf')).toContain('tonemap=tonemap=bt2390:desat=0');
+    }
+  });
+
+  test('tonemap none keeps the HDR signal at 10-bit; h264 cannot carry it', () => {
+    const kept = compile(
+      params({ video: { codec: 'hevc', tonemap: 'none' }, container: 'mkv' }),
+      hdrFacts,
+    );
+    expect(kept.ok).toBe(true);
+    if (kept.ok) {
+      expect(valueAfter(kept.argv, '-pix_fmt')).toBe('yuv420p10le');
+      expect(kept.warnings.map((warning) => warning.code)).toEqual(['hdr_tonemap_disabled']);
+    }
+    const rejected = compile(params({ video: { tonemap: 'none' } }), hdrFacts);
+    expect(rejected.ok).toBe(false);
+    if (!rejected.ok) {
+      expect(rejected.error.code).toBe('hdr_unsupported');
+    }
+  });
+
+  test('SDR sources ignore the tonemap field', () => {
+    expect(valueAfter(argvOf(params({ video: { tonemap: 'bt2390' } })), '-vf')).toBeUndefined();
+    expect(warningsOf(params({ video: { tonemap: 'bt2390' } }))).toEqual([]);
   });
 
   test('10-bit and 4:2:2 sources warn when converted to 8-bit, not when kept at 10-bit', () => {
@@ -357,7 +490,12 @@ describe('trial compiler source-feature policy (interface.md §5.6)', () => {
   });
 
   test('multiple audio tracks keep the first and warn', () => {
-    const result = compile(params({}), { audio: [{ codec: 'aac' }, { codec: 'ac3' }] });
+    const result = compile(params({}), {
+      audio: [
+        { codec: 'aac', bitrate: 128000 },
+        { codec: 'ac3', bitrate: 384000 },
+      ],
+    });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.warnings.map((warning) => warning.code)).toContain('audio_tracks_dropped');

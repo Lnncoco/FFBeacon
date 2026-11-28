@@ -68,6 +68,8 @@ export function migrate(db: Database): void {
     CREATE TABLE IF NOT EXISTS media (
       id TEXT PRIMARY KEY,
       seq INTEGER NOT NULL,
+      -- v5 (docs/spec.md §3.10): output artifacts land here with kind='output'.
+      kind TEXT NOT NULL DEFAULT 'source',
       path TEXT NOT NULL,
       real_path TEXT NOT NULL,
       size INTEGER NOT NULL,
@@ -96,6 +98,10 @@ export function migrate(db: Database): void {
       compile_meta_json TEXT,
       argv_json TEXT NOT NULL DEFAULT '[]',
       derived_from_task_id TEXT,
+      -- v5 (docs/spec.md §3.6): the source trial's hash for from-trial renders.
+      derived_params_hash TEXT,
+      -- v5 (docs/spec.md §3.10): media row probing the finished output.
+      output_media_id TEXT,
       output_bytes INTEGER,
       progress REAL,
       phase TEXT,
@@ -110,10 +116,10 @@ export function migrate(db: Database): void {
       confirmed_at TEXT,
       log_path TEXT,
       created_by TEXT NOT NULL DEFAULT 'cli',
-      -- v4: how many times the runner has started this row (boot retries bump it),
-      -- and the build/boot identity of the last runner that started it.
-      attempt INTEGER NOT NULL DEFAULT 1,
+      -- v4: the build/boot identity of the runner that started this row.
       run_meta_json TEXT,
+      -- v5 (docs/spec.md §6.5): manual pin keeps the artifact out of sweeps.
+      pinned INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL,
       started_at TEXT,
       finished_at TEXT
@@ -143,10 +149,14 @@ export function migrate(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_presets_name ON presets (name);
   `);
 
-  // v4 (interface.md §3): existing rows get attempt 1 / no run identity. The
-  // helper is idempotent, so a partially applied migration heals on next boot.
-  ensureColumn(db, 'tasks', 'attempt', 'INTEGER NOT NULL DEFAULT 1');
+  // v4 (interface.md §3): existing rows get no run identity. The helper is
+  // idempotent, so a partially applied migration heals on next boot.
   ensureColumn(db, 'tasks', 'run_meta_json', 'TEXT');
+  // v5 (docs/spec.md §3.6, §3.10, §6.5).
+  ensureColumn(db, 'tasks', 'derived_params_hash', 'TEXT');
+  ensureColumn(db, 'tasks', 'output_media_id', 'TEXT');
+  ensureColumn(db, 'tasks', 'pinned', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'media', 'kind', "TEXT NOT NULL DEFAULT 'source'");
 
   seedPresets(db);
 }

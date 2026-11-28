@@ -31,7 +31,13 @@ export function listPresets(db: Database): PresetRow[] {
 }
 
 export function getPresetByName(db: Database, name: string): PresetRow | null {
-  return db.query<PresetRow, [string]>('SELECT * FROM presets WHERE name = ?').get(name) ?? null;
+  // Names are unique case-insensitively (docs/spec.md §4.8), so the lookup
+  // matches the same rule the write path enforces.
+  return (
+    db
+      .query<PresetRow, [string]>('SELECT * FROM presets WHERE name = ? COLLATE NOCASE')
+      .get(name) ?? null
+  );
 }
 
 export function getPresetById(db: Database, id: string): PresetRow | null {

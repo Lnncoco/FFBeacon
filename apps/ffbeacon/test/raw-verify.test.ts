@@ -225,7 +225,7 @@ function verifyIo(options: {
 function insertDoneTask(
   harness: ReturnType<typeof makeHarness>,
   params: unknown,
-  overrides: { status?: string; outputPath?: string } = {},
+  overrides: { status?: string; outputPath?: string; outputBytes?: number } = {},
 ): string {
   const media = insertTestMedia(harness);
   const id = `t_done_${Math.random().toString(36).slice(2, 8)}`;
@@ -233,13 +233,14 @@ function insertDoneTask(
     `INSERT INTO tasks (id, seq, kind, status, media_id, output_path, params_json, argv_json,
                         created_at, finished_at, output_bytes)
      VALUES (?, 1, 'trial', ?, ?, ?, ?, '["-hide_banner"]',
-             '2026-11-19T00:00:00.000Z', '2026-11-19T00:01:00.000Z', 100000)`,
+             '2026-11-19T00:00:00.000Z', '2026-11-19T00:01:00.000Z', ?)`,
     [
       id,
       overrides.status ?? 'done',
       media.id,
       overrides.outputPath ?? join(harness.root, 'out.mp4'),
       JSON.stringify(params),
+      overrides.outputBytes ?? 100000,
     ],
   );
   return id;
@@ -264,12 +265,16 @@ describe('GET /api/tasks/:id/verify', () => {
     expect(data.file_bytes).toBe(100_000);
     expect(data.source_bytes).toBe(sampleFacts.size);
     const byName = Object.fromEntries(data.checks.map((check) => [check.name, check]));
-    expect(byName.encoder).toMatchObject({ ok: true, expected: 'h264', actual: 'h264' });
-    expect(byName.container?.ok).toBe(true);
-    expect(byName.faststart?.ok).toBe(true);
-    expect(byName.duration?.ok).toBe(true);
-    expect(byName.bytes).toMatchObject({ ok: true, expected: '100000 B', actual: '100000 B' });
-    expect(byName.size_ratio?.ok).toBeNull();
+    expect(byName.encoder).toMatchObject({ severity: 'pass', expected: 'h264', actual: 'h264' });
+    expect(byName.container?.severity).toBe('pass');
+    expect(byName.faststart?.severity).toBe('pass');
+    expect(byName.duration?.severity).toBe('pass');
+    expect(byName.bytes).toMatchObject({
+      severity: 'pass',
+      expected: '100000 B',
+      actual: '100000 B',
+    });
+    expect(byName.size_ratio?.severity).toBe('pass');
   });
 
   test('a truncated or replaced output fails the recorded-bytes check', async () => {
@@ -285,7 +290,7 @@ describe('GET /api/tasks/:id/verify', () => {
     const response = await harness.app.request(`/api/tasks/${id}/verify`, { headers: bearer });
     const data = verifyDataSchema.parse((await readEnvelope(response)).data);
     expect(data.checks.find((check) => check.name === 'bytes')).toMatchObject({
-      ok: false,
+      severity: 'fail',
       expected: '100000 B',
       actual: '1 B',
     });
@@ -307,10 +312,10 @@ describe('GET /api/tasks/:id/verify', () => {
     const data = verifyDataSchema.parse((await readEnvelope(response)).data);
     expect(data.passed).toBe(false);
     const byName = Object.fromEntries(data.checks.map((check) => [check.name, check]));
-    expect(byName.encoder?.ok).toBe(false);
-    expect(byName.pixel_format?.ok).toBe(false);
-    expect(byName.container?.ok).toBe(false);
-    expect(byName.duration?.ok).toBe(true);
+    expect(byName.encoder?.severity).toBe('fail');
+    expect(byName.pixel_format?.severity).toBe('fail');
+    expect(byName.container?.severity).toBe('fail');
+    expect(byName.duration?.severity).toBe('pass');
   });
 
   test('faststart is checked only for an mp4 plan that asked for it', async () => {
@@ -327,7 +332,7 @@ describe('GET /api/tasks/:id/verify', () => {
     const response = await harness.app.request(`/api/tasks/${id}/verify`, { headers: bearer });
     const data = verifyDataSchema.parse((await readEnvelope(response)).data);
     const faststart = data.checks.find((check) => check.name === 'faststart');
-    expect(faststart).toMatchObject({ ok: null });
+    expect(faststart).toMatchObject({ severity: 'not_applicable' });
     // An indeterminate check never fails the run, and the true ones still pass it.
     expect(data.passed).toBe(true);
   });
@@ -348,7 +353,7 @@ describe('GET /api/tasks/:id/verify', () => {
     const response = await harness.app.request(`/api/tasks/${id}/verify`, { headers: bearer });
     const data = verifyDataSchema.parse((await readEnvelope(response)).data);
     const container = data.checks.find((check) => check.name === 'container');
-    expect(container).toMatchObject({ ok: true, expected: 'webm', actual: 'webm' });
+    expect(container).toMatchObject({ severity: 'pass', expected: 'webm', actual: 'webm' });
     expect(data.passed).toBe(true);
   });
 
@@ -368,7 +373,7 @@ describe('GET /api/tasks/:id/verify', () => {
     const response = await harness.app.request(`/api/tasks/${id}/verify`, { headers: bearer });
     const data = verifyDataSchema.parse((await readEnvelope(response)).data);
     const container = data.checks.find((check) => check.name === 'container');
-    expect(container).toMatchObject({ ok: true, expected: 'mkv', actual: 'mkv' });
+    expect(container).toMatchObject({ severity: 'pass', expected: 'mkv', actual: 'mkv' });
     expect(data.passed).toBe(true);
   });
 
@@ -387,8 +392,51 @@ describe('GET /api/tasks/:id/verify', () => {
 
     const response = await harness.app.request(`/api/tasks/${id}/verify`, { headers: bearer });
     const data = verifyDataSchema.parse((await readEnvelope(response)).data);
-    expect(data.checks.find((check) => check.name === 'container')?.ok).toBe(false);
+    expect(data.checks.find((check) => check.name === 'container')?.severity).toBe('fail');
     expect(data.passed).toBe(false);
+  });
+
+  test('a size target beyond ±5% is a warn, not a fail', async () => {
+    // 100000 B against a 1 MB target misses by far more than 5%.
+    const harness = makeHarness({
+      ffmpeg: ffmpegInfo,
+      deps: { verifyIo: verifyIo({ size: 100_000 }) },
+    });
+    const id = insertDoneTask(harness, {
+      video: { codec: 'h264' },
+      container: 'mp4',
+      target_size_mb: 1,
+    });
+
+    const response = await harness.app.request(`/api/tasks/${id}/verify`, { headers: bearer });
+    const data = verifyDataSchema.parse((await readEnvelope(response)).data);
+    expect(data.checks.find((check) => check.name === 'target_size')).toMatchObject({
+      severity: 'warn',
+      expected: '1 MB (±5%)',
+    });
+    // A missed goal never breaks the run; the exact checks still pass it.
+    expect(data.passed).toBe(true);
+  });
+
+  test('an output larger than its source is a size_ratio warn', async () => {
+    // Stats and the recorded bytes agree, so only the ratio itself warns.
+    const grown = (sampleFacts.size ?? 0) + 1;
+    const harness = makeHarness({
+      ffmpeg: ffmpegInfo,
+      deps: { verifyIo: verifyIo({ size: grown }) },
+    });
+    const id = insertDoneTask(
+      harness,
+      { video: { codec: 'h264' }, container: 'mp4' },
+      { outputBytes: grown },
+    );
+
+    const response = await harness.app.request(`/api/tasks/${id}/verify`, { headers: bearer });
+    const data = verifyDataSchema.parse((await readEnvelope(response)).data);
+    expect(data.checks.find((check) => check.name === 'size_ratio')).toMatchObject({
+      severity: 'warn',
+    });
+    expect(data.passed).toBe(true);
   });
 
   test('only a done task can be verified', async () => {
