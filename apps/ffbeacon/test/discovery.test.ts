@@ -42,7 +42,7 @@ function serverFile(port: number, token: string, identity = { pid: 1234, bootId:
     pid: identity.pid,
     boot_id: identity.bootId,
     started_at: '2026-11-19T00:00:00.000Z',
-    version: '0.1.0-phase0',
+    version: '0.2.0',
     params_contract: 1,
   }) satisfies ServerFile;
 }
@@ -54,7 +54,7 @@ function writeServerJson(dir: string, file: ServerFile): void {
 
 function liveInfo(port: number, identity = { pid: 1234, bootId: `boot-${port}` }): PublicInfoData {
   return publicInfoSchema.parse({
-    version: '0.1.0-phase0',
+    version: '0.2.0',
     schema: ENVELOPE_SCHEMA_VERSION,
     params_contract: PARAMS_CONTRACT,
     server: {

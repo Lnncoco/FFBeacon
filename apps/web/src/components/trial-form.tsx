@@ -1,20 +1,39 @@
-import type { ParamsInput, PresetSummary, TrialPreviewData } from '@ffbeacon/contract';
-import { useEffect, useMemo, useState } from 'react';
+import {
+  expandParams,
+  type MediaFacts,
+  type ParamsInput,
+  type PresetSummary,
+  type TrialPreviewData,
+} from '@ffbeacon/contract';
+import { CheckCircle2, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { ApiError, createTrial, fetchPresets, previewTrial, toApiError } from '../lib/api';
 import {
+  describeExpanded,
   draftToInput,
   INITIAL_DRAFT,
   type ParamsDraft,
   type Provenance,
   parseSuggestionText,
+  provenanceCounts,
   validateDraft,
 } from '../lib/paramsDraft';
 import { isProbing, type MediaState } from '../lib/useMediaProbe';
 import { AiImportDialog } from './ai-import-dialog';
 import { ConfirmDialog } from './confirm-dialog';
 import { type DraftPatch, ParamsEditor } from './params-editor';
-import { Card } from './ui';
+import { PresetManagerDialog } from './preset-manager-dialog';
+import { formatBytes, formatDuration } from './source-panel';
+import { Panel } from './ui';
 
 interface TrialFormProps {
   media: MediaState;
@@ -32,7 +51,17 @@ interface CreateOutcome {
   failures: { name: string; error: ApiError }[];
 }
 
+/** What the confirmation sheet showed, frozen so a late probe cannot swap targets. */
+interface ConfirmSnapshot {
+  targets: CreateTarget[];
+  params: ParamsInput;
+  previews: TrialPreviewData[];
+}
+
 type Phase = 'idle' | 'previewing' | 'creating';
+
+/** Radix Select reserves the empty string; this stands for "no preset". */
+const NO_PRESET = '__none';
 
 /**
  * Parameter entry -> compile preview -> confirmation -> enqueue. The UI never
@@ -47,27 +76,41 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
   const [presets, setPresets] = useState<PresetSummary[]>([]);
   const [presetName, setPresetName] = useState('');
   const [presetError, setPresetError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState<TrialPreviewData[] | null>(null);
+  const [managerOpen, setManagerOpen] = useState(false);
+  const [confirm, setConfirm] = useState<ConfirmSnapshot | null>(null);
   const [apiError, setApiError] = useState<ApiError | null>(null);
   const [outcome, setOutcome] = useState<CreateOutcome | null>(null);
+  const submitting = useRef(false);
 
-  useEffect(() => {
-    let stopped = false;
-    void fetchPresets()
-      .then((rows) => {
-        if (!stopped) {
-          setPresets(rows);
-        }
-      })
-      .catch(() => {
-        // Presets are an optional starting point; the editor works without them.
-      });
-    return () => {
-      stopped = true;
-    };
+  const loadPresets = useCallback(async (): Promise<void> => {
+    try {
+      const rows = await fetchPresets();
+      setPresets(rows);
+      setPresetName((current) =>
+        current !== '' && !rows.some((preset) => preset.name === current) ? '' : current,
+      );
+    } catch {
+      // Presets are an optional starting point; the editor works without them.
+    }
   }, []);
 
+  useEffect(() => {
+    void loadPresets();
+  }, [loadPresets]);
+
   const issues = useMemo(() => validateDraft(draft), [draft]);
+  const counts = provenanceCounts(provenance);
+  const digest = useMemo(() => digestOf(media), [media]);
+
+  const summary = useMemo(() => {
+    const expanded = expandParams(draftToInput(draft));
+    if (!expanded.ok) {
+      return null;
+    }
+    return describeExpanded(expanded.params).filter(
+      (row) => !['字幕'].includes(row.label) || row.value !== '不保留字幕',
+    );
+  }, [draft]);
 
   const targets = useMemo<CreateTarget[]>(() => {
     if (media.status === 'ready') {
@@ -153,9 +196,11 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     setPhase('previewing');
     setApiError(null);
     setOutcome(null);
+    const snapshot = targets;
+    const params = draftToInput(draft);
     try {
-      const previews = await previewTargets(targets, draftToInput(draft));
-      setConfirm(previews);
+      const previews = await previewTargets(snapshot, params);
+      setConfirm({ targets: snapshot, params, previews });
     } catch (cause) {
       setApiError(toApiError(cause));
     } finally {
@@ -164,14 +209,18 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
   };
 
   const create = async (): Promise<void> => {
+    if (submitting.current || confirm === null) {
+      return;
+    }
+    submitting.current = true;
     setPhase('creating');
-    const params = draftToInput(draft);
+    const params = confirm.params;
     const createdIds: string[] = [];
     let reused = 0;
     const failures: CreateOutcome['failures'] = [];
     // One request per file keeps `/api/trial` unchanged; dedupe still reuses
     // an earlier result for the same media and params.
-    for (const target of targets) {
+    for (const target of confirm.targets) {
       try {
         const result = await createTrial({
           media_id: target.mediaId,
@@ -188,10 +237,15 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     setOutcome({ createdIds, reused, failures });
     setConfirm(null);
     setPhase('idle');
+    submitting.current = false;
     if (createdIds.length > 0) {
       onCreated();
     }
   };
+
+  const allFailed =
+    media.status === 'error' ||
+    (digest.files > 0 && digest.ready === 0 && digest.failed === digest.files);
 
   const buttonLabel =
     phase === 'creating'
@@ -199,83 +253,169 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
       : phase === 'previewing'
         ? '生成预览…'
         : pending
-          ? '探测中…'
+          ? '等待探测完成'
           : targets.length === 0
-            ? '先探测源文件'
+            ? media.status === 'empty'
+              ? '先选择源文件'
+              : allFailed
+                ? '没有可入队的文件'
+                : '先探测源文件'
             : targets.length > 1
               ? `预览并创建 ${targets.length} 个任务`
               : '预览并确认';
 
+  const buttonHint = pending
+    ? digest.files === 0
+      ? '源文件正在探测'
+      : `正在探测 ${digest.ready + digest.failed}/${digest.files}`
+    : targets.length === 0
+      ? allFailed
+        ? '修正路径或失败原因后重新探测'
+        : null
+      : targets.length > 1
+        ? `同一套参数应用到 ${targets.length} 个文件`
+        : '预览只读；确认后才写入临时目录';
+
   const selectedPreset = presets.find((item) => item.name === presetName) ?? null;
 
   return (
-    <Card
-      index="02"
-      label="PARAMS"
-      title="试编码参数"
-      subtitle="入队前确认"
-      id="params"
-      className="flex h-full flex-col"
-      bodyClassName="flex flex-1 flex-col"
-      actions={
-        <div className="flex items-center gap-2">
-          <select
-            aria-label="套用预设"
-            value={presetName}
-            onChange={(event) => applyPreset(event.target.value)}
-            className="input-field h-7 w-[150px] py-0 text-[12px]"
-            title={selectedPreset?.description ?? '把预设参数填入下方编辑器，确认后再入队'}
-          >
-            <option value="">套用预设…</option>
-            {presets.map((preset) => (
-              <option key={preset.id} value={preset.name}>
-                {preset.name}
-              </option>
-            ))}
-          </select>
-          <Button variant="ghost" size="xs" onClick={() => setAiOpen(true)}>
-            导入 AI 建议
-          </Button>
-        </div>
-      }
-    >
-      <ParamsEditor draft={draft} provenance={provenance} issues={issues} onChange={update} />
+    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
+      <Panel
+        id="params"
+        title="试编码参数"
+        description="逐项核对；预览确认后才入队"
+        actions={
+          <>
+            <Button variant="outline" size="sm" className="gap-1.5" onClick={() => setAiOpen(true)}>
+              <Sparkles className="text-brand" />
+              AI 建议
+            </Button>
+            <Select
+              value={presetName === '' ? NO_PRESET : presetName}
+              onValueChange={(value) => applyPreset(value === NO_PRESET ? '' : value)}
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label="套用预设"
+                className="w-[140px] text-meta"
+                title={selectedPreset?.description ?? '把预设参数填入下方编辑器，确认后再入队'}
+              >
+                <SelectValue placeholder="套用预设…" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value={NO_PRESET}>套用预设…</SelectItem>
+                {presets.map((preset) => (
+                  <SelectItem key={preset.id} value={preset.name}>
+                    {preset.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button variant="ghost" size="xs" onClick={() => setManagerOpen(true)}>
+              管理
+            </Button>
+          </>
+        }
+        bodyClassName="flex flex-col gap-4"
+      >
+        {counts.ai > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-brand/25 bg-brand/5 px-3 py-2 text-meta">
+            <Sparkles className="size-3.5 text-brand" aria-hidden="true" />
+            <span>
+              AI 建议已载入 <b className="font-semibold text-brand">{counts.ai}</b> 项
+            </span>
+            {counts.user > 0 ? (
+              <span className="text-muted-foreground">· 你调整了 {counts.user} 项</span>
+            ) : null}
+          </div>
+        ) : null}
 
-      <div className="mt-4 space-y-2.5 empty:hidden">
+        <ParamsEditor draft={draft} provenance={provenance} issues={issues} onChange={update} />
+      </Panel>
+
+      <aside className="min-w-0 space-y-3 xl:sticky xl:top-[76px]">
         {presetError !== null ? (
-          <p className="rounded-xl border border-[color:rgba(207,34,46,0.25)] bg-[rgba(207,34,46,0.06)] px-4 py-2.5 text-[12.5px] text-[var(--danger)]">
-            预设无法套用：{presetError}
-          </p>
+          <Alert variant="destructive">
+            <AlertTitle>预设无法套用</AlertTitle>
+            <AlertDescription>{presetError}</AlertDescription>
+          </Alert>
         ) : null}
         {apiError !== null ? <ErrorBlock error={apiError} /> : null}
-        {outcome !== null && (outcome.failures.length > 0 || outcome.createdIds.length > 0) ? (
-          <>
-            {outcome.failures.length > 0 ? <FailureBlock outcome={outcome} /> : null}
-            {outcome.createdIds.length > 0 ? <CreatedBlock outcome={outcome} /> : null}
-          </>
-        ) : null}
-        {apiError === null && outcome === null && media.status === 'empty' ? (
-          <p className="text-[12.5px] leading-relaxed text-[var(--faint)]">
-            先探测源文件，再预览命令；参数可手动调整，也可以先导入 AI 建议再逐项确认。
-          </p>
-        ) : null}
-      </div>
 
-      <div className="mt-auto pt-4">
-        <Button
-          className="h-11 w-full text-[14px]"
-          disabled={targets.length === 0 || pending || busy}
-          onClick={() => void startPreview()}
-        >
-          <span>{buttonLabel}</span>
-          {targets.length > 0 && !pending && !busy ? <span aria-hidden="true">→</span> : null}
-        </Button>
-        <p className="mt-2.5 text-center text-[12px] text-[var(--faint)]">
-          {targets.length > 1
-            ? `同一套参数应用于 ${targets.length} 个文件；先预览命令，确认后才入队。`
-            : '先预览将执行的命令；确认后才会写入临时目录。'}
-        </p>
-      </div>
+        <section className="overflow-hidden rounded-xl border bg-card">
+          <header className="flex items-center justify-between gap-2 border-b px-4 py-2.5">
+            <h2 className="text-body font-semibold tracking-tight">本次任务</h2>
+            <span className="font-mono text-2xs text-muted-foreground">
+              {digest.files === 0 ? '未选择源' : `${digest.files} 个文件`}
+            </span>
+          </header>
+
+          <SourceDigestView digest={digest} probing={pending} />
+
+          <div className="px-4 py-3">
+            {issues.length > 0 ? (
+              <div className="mb-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2">
+                <p className="text-meta font-medium text-destructive">
+                  参数有 {issues.length} 处需要修正
+                </p>
+                <ul className="mt-1 space-y-0.5 text-meta leading-relaxed text-destructive">
+                  {issues.slice(0, 3).map((issue) => (
+                    <li key={`${issue.field}:${issue.message}`}>{issue.message}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {summary === null ? (
+              <p className="text-meta text-destructive">修正标红项后才能预览命令。</p>
+            ) : (
+              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5">
+                {summary.map((row) => (
+                  <div key={row.label} className="contents">
+                    <dt className="text-meta text-muted-foreground">{row.label}</dt>
+                    <dd
+                      className="min-w-0 truncate text-right font-mono text-meta text-foreground"
+                      title={row.value}
+                    >
+                      {row.value}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            )}
+          </div>
+
+          <div className="space-y-2.5 border-t bg-muted/30 px-4 py-3">
+            <Button
+              className="h-10 w-full text-body"
+              disabled={targets.length === 0 || pending || busy || issues.length > 0}
+              onClick={() => void startPreview()}
+            >
+              {buttonLabel}
+            </Button>
+            {buttonHint === null ? null : (
+              <p className="text-center text-meta leading-relaxed text-muted-foreground">
+                {buttonHint}
+              </p>
+            )}
+          </div>
+        </section>
+
+        {outcome !== null && outcome.failures.length > 0 ? (
+          <FailureBlock outcome={outcome} />
+        ) : null}
+        {outcome !== null && outcome.createdIds.length > 0 ? (
+          <CreatedBlock outcome={outcome} />
+        ) : null}
+      </aside>
+
+      {managerOpen ? (
+        <PresetManagerDialog
+          presets={presets}
+          currentParams={draftToInput(draft)}
+          onClose={() => setManagerOpen(false)}
+          onChanged={() => void loadPresets()}
+        />
+      ) : null}
 
       {aiOpen ? (
         <AiImportDialog
@@ -287,15 +427,162 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
 
       {confirm !== null ? (
         <ConfirmDialog
-          names={targets.map((target) => target.name)}
-          previews={confirm}
+          names={confirm.targets.map((target) => target.name)}
+          previews={confirm.previews}
           provenance={provenance}
           creating={phase === 'creating'}
           onClose={() => setConfirm(null)}
           onConfirm={() => void create()}
         />
       ) : null}
-    </Card>
+    </div>
+  );
+}
+
+interface SourceDigest {
+  files: number;
+  ready: number;
+  failed: number;
+  durationMs: number | null;
+  durationPartial: boolean;
+  bytes: number | null;
+  bytesPartial: boolean;
+  flags: string[];
+}
+
+function digestOf(media: MediaState): SourceDigest {
+  if (media.status === 'ready') {
+    const facts = media.data.facts;
+    return {
+      files: 1,
+      ready: 1,
+      failed: 0,
+      durationMs: facts.duration_ms,
+      durationPartial: false,
+      bytes: facts.size,
+      bytesPartial: false,
+      flags: flagsOf([facts]),
+    };
+  }
+  if (media.status !== 'batch') {
+    return {
+      files: 0,
+      ready: 0,
+      failed: 0,
+      durationMs: null,
+      durationPartial: false,
+      bytes: null,
+      bytesPartial: false,
+      flags: [],
+    };
+  }
+  let ready = 0;
+  let failed = 0;
+  let durationMs = 0;
+  let durationCount = 0;
+  let bytes = 0;
+  let bytesCount = 0;
+  const factsList: MediaFacts[] = [];
+  for (const item of media.items) {
+    if (item.probe.status === 'ready') {
+      ready += 1;
+      factsList.push(item.probe.data.facts);
+      if (item.probe.data.facts.duration_ms !== null) {
+        durationMs += item.probe.data.facts.duration_ms;
+        durationCount += 1;
+      }
+    } else if (item.probe.status === 'error') {
+      failed += 1;
+    }
+    if (item.size !== null) {
+      bytes += item.size;
+      bytesCount += 1;
+    }
+  }
+  return {
+    files: media.items.length,
+    ready,
+    failed,
+    durationMs: durationCount > 0 ? durationMs : null,
+    durationPartial: durationCount < media.items.length,
+    bytes: bytesCount > 0 ? bytes : null,
+    bytesPartial: bytesCount < media.items.length,
+    flags: flagsOf(factsList),
+  };
+}
+
+function flagsOf(factsList: MediaFacts[]): string[] {
+  let hdr = 0;
+  let vfr = 0;
+  let silent = 0;
+  for (const facts of factsList) {
+    if (facts.hdr) {
+      hdr += 1;
+    }
+    if (facts.vfr) {
+      vfr += 1;
+    }
+    if (facts.audio.length === 0) {
+      silent += 1;
+    }
+  }
+  return [
+    hdr > 0 ? `HDR ${hdr}` : null,
+    vfr > 0 ? `VFR ${vfr}` : null,
+    silent > 0 ? `无音轨 ${silent}` : null,
+  ].filter((value): value is string => value !== null);
+}
+
+function SourceDigestView({ digest, probing }: { digest: SourceDigest; probing: boolean }) {
+  if (digest.files === 0) {
+    return null;
+  }
+  return (
+    <div className="space-y-2 border-b bg-muted/20 px-4 py-3">
+      <dl className="grid grid-cols-3 gap-2">
+        <DigestCell label="已探测" value={`${digest.ready}/${digest.files}`} />
+        <DigestCell
+          label="总时长"
+          value={
+            (digest.durationPartial && digest.durationMs !== null ? '≥ ' : '') +
+            formatDuration(digest.durationMs)
+          }
+        />
+        <DigestCell
+          label="总体积"
+          value={
+            digest.bytes === null
+              ? '—'
+              : `${digest.bytesPartial ? '≥ ' : ''}${formatBytes(digest.bytes)}`
+          }
+        />
+      </dl>
+      {probing ? (
+        <p className="flex items-center gap-1.5 text-meta text-muted-foreground">
+          <span className="size-[6px] animate-pulse rounded-full bg-brand" aria-hidden="true" />
+          探测中 {digest.ready + digest.failed}/{digest.files}
+        </p>
+      ) : null}
+      {digest.failed > 0 ? (
+        <p className="text-meta text-destructive">
+          {digest.failed} 个文件探测失败，不会进入本次任务
+        </p>
+      ) : null}
+      {digest.flags.length > 0 ? (
+        <p className="text-meta text-warning">需留意：{digest.flags.join(' · ')}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function DigestCell({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-2xs text-muted-foreground">{label}</dt>
+      <dd className="mt-0.5 truncate font-mono text-meta font-medium" title={value}>
+        {value}
+      </dd>
+    </div>
   );
 }
 
@@ -333,11 +620,11 @@ async function previewTargets(
 function ErrorBlock({ error }: { error: ApiError }) {
   const fields = paramFieldIssues(error.details);
   return (
-    <div className="rounded-xl border border-[color:rgba(207,34,46,0.25)] bg-[rgba(207,34,46,0.06)] px-4 py-3">
-      <p className="text-[13px] font-medium text-[var(--danger)]">{error.message}</p>
-      <p className="mt-1 text-[12px] leading-relaxed text-[var(--muted-2)]">{error.hint}</p>
+    <Alert variant="destructive">
+      <AlertTitle>{error.message}</AlertTitle>
+      <AlertDescription>{error.hint}</AlertDescription>
       {fields.length > 0 ? (
-        <ul className="mt-1.5 space-y-0.5 font-mono text-[11.5px] leading-relaxed text-[var(--muted-2)]">
+        <ul className="mt-1 space-y-0.5 font-mono text-meta leading-relaxed">
           {fields.map((issue) => (
             <li key={`${issue.field}:${issue.reason}`}>
               {issue.field}: {issue.reason}
@@ -345,7 +632,7 @@ function ErrorBlock({ error }: { error: ApiError }) {
           ))}
         </ul>
       ) : null}
-    </div>
+    </Alert>
   );
 }
 
@@ -355,35 +642,34 @@ function FailureBlock({ outcome }: { outcome: CreateOutcome }) {
     return null;
   }
   return (
-    <div className="rounded-xl border border-[color:rgba(207,34,46,0.25)] bg-[rgba(207,34,46,0.06)] px-4 py-3">
-      <p className="text-[13px] font-medium text-[var(--danger)]">
+    <Alert variant="destructive">
+      <AlertTitle>
         {outcome.failures.length === 1
           ? `${first.name}：${first.error.message}`
           : `${outcome.failures.length} 个文件创建失败：${first.error.message}`}
-      </p>
-      <p className="mt-1 text-[12px] leading-relaxed text-[var(--muted-2)]">{first.error.hint}</p>
+      </AlertTitle>
+      <AlertDescription>{first.error.hint}</AlertDescription>
       {outcome.failures.length > 1 ? (
-        <p className="mt-1.5 break-all font-mono text-[11.5px] leading-relaxed text-[var(--muted-2)]">
+        <p className="mt-1 break-all font-mono text-meta leading-relaxed">
           {outcome.failures.map((failure) => failure.name).join('　')}
         </p>
       ) : null}
-    </div>
+    </Alert>
   );
 }
 
 function CreatedBlock({ outcome }: { outcome: CreateOutcome }) {
   return (
-    <div className="rounded-xl border border-[color:rgba(26,127,55,0.25)] bg-[rgba(26,127,55,0.06)] px-4 py-3">
-      <p className="text-[13px] font-medium text-[var(--ok)]">
+    <div className="rounded-lg border border-success/30 bg-success/10 px-4 py-3">
+      <p className="flex items-center gap-1.5 text-body-sm font-medium text-success">
+        <CheckCircle2 className="size-4" aria-hidden="true" />
         已入队 {outcome.createdIds.length} 个任务
       </p>
-      <p className="mt-1 break-all font-mono text-[11.5px] text-[var(--muted-2)]">
+      <p className="mt-1 break-all font-mono text-meta text-muted-foreground">
         {outcome.createdIds.join('  ')}
       </p>
       {outcome.reused > 0 ? (
-        <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--faint)]">
-          其中 {outcome.reused} 个复用已有结果
-        </p>
+        <p className="mt-1 text-meta text-muted-foreground">其中 {outcome.reused} 个复用已有结果</p>
       ) : null}
     </div>
   );

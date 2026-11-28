@@ -1,9 +1,21 @@
 import type { TmpCleanupMode } from '@ffbeacon/contract';
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
+import type { ApiError } from '../lib/api';
 
 interface CleanupDialogProps {
   cleaning: boolean;
+  error: ApiError | null;
   onClose: () => void;
   onConfirm: (mode: TmpCleanupMode) => void;
 }
@@ -22,91 +34,81 @@ const SCOPES: { mode: TmpCleanupMode; title: string; detail: string }[] = [
 ];
 
 /** Scope picker before the manual temp sweep; deleting never touches pinned files. */
-export function CleanupDialog({ cleaning, onClose, onConfirm }: CleanupDialogProps) {
+export function CleanupDialog({ cleaning, error, onClose, onConfirm }: CleanupDialogProps) {
   const [mode, setMode] = useState<TmpCleanupMode>('retention');
-  const panelRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const previous = document.activeElement;
-    panelRef.current?.focus();
-    return () => {
-      if (previous instanceof HTMLElement && document.contains(previous)) {
-        previous.focus();
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !cleaning) {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [cleaning, onClose]);
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center p-4">
-      <button
-        type="button"
-        aria-label="关闭清理确认"
-        className="fade-in absolute inset-0 cursor-default bg-[rgba(31,35,40,0.4)] backdrop-blur-[2px]"
-        onClick={cleaning ? undefined : onClose}
-      />
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="清理临时产物"
-        tabIndex={-1}
-        className="fade-in relative flex w-[min(460px,100%)] flex-col overflow-hidden rounded-2xl border border-[color:var(--line-strong)] bg-[var(--surface)] shadow-[0_24px_70px_-30px_rgba(31,35,40,0.45)] outline-none"
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open && !cleaning) {
+          onClose();
+        }
+      }}
+    >
+      <DialogContent
+        showCloseButton={!cleaning}
+        className="w-[min(460px,100%)] gap-0 p-0 sm:max-w-[460px]"
       >
-        <header className="border-b border-[color:var(--line)] px-5 py-4">
-          <p className="micro">CLEANUP · TEMP</p>
-          <h2 className="mt-1 text-[16px] font-semibold tracking-tight">清理临时产物</h2>
-          <p className="mt-1 text-[12px] leading-relaxed text-[var(--muted-2)]">
+        <DialogHeader className="gap-0 border-b border-border px-5 py-4 pr-12 text-left">
+          <DialogTitle className="mt-1 text-base font-semibold tracking-tight">
+            清理临时产物
+          </DialogTitle>
+          <DialogDescription className="mt-1 text-meta leading-relaxed text-muted-foreground">
             删除符合范围的 trial 临时文件，删除后需要重新试编码生成。
-          </p>
-        </header>
+          </DialogDescription>
+        </DialogHeader>
 
-        <div className="space-y-2 px-5 py-4" role="radiogroup" aria-label="清理范围">
-          {SCOPES.map((scope) => {
-            const checked = mode === scope.mode;
-            return (
+        <div className="space-y-3 px-5 py-4">
+          {error ? (
+            <Alert
+              variant="destructive"
+              className="border-destructive/30 bg-destructive/10 text-destructive"
+            >
+              <AlertTitle>{error.message}</AlertTitle>
+              <AlertDescription className="break-all text-muted-foreground">
+                {error.hint}
+              </AlertDescription>
+            </Alert>
+          ) : null}
+          <RadioGroup
+            value={mode}
+            onValueChange={(value) => setMode(value as TmpCleanupMode)}
+            disabled={cleaning}
+            aria-label="清理范围"
+            className="gap-2"
+          >
+            {SCOPES.map((scope) => (
               <label
                 key={scope.mode}
+                htmlFor={`cleanup-${scope.mode}`}
                 className={`flex w-full items-start gap-2.5 rounded-xl border px-4 py-3 transition-colors ${
                   cleaning ? 'cursor-default opacity-60' : 'cursor-pointer'
                 } ${
-                  checked
-                    ? 'border-[color:var(--line-strong)] bg-[color:var(--subtle)]'
-                    : 'border-[color:var(--line)] hover:bg-[rgba(31,35,40,0.03)]'
+                  mode === scope.mode
+                    ? 'border-border bg-muted/40'
+                    : 'border-border hover:bg-accent'
                 }`}
               >
-                <input
-                  type="radio"
-                  name="cleanup-scope"
+                <RadioGroupItem
+                  id={`cleanup-${scope.mode}`}
                   value={scope.mode}
-                  checked={checked}
-                  disabled={cleaning}
-                  onChange={() => setMode(scope.mode)}
-                  className="mt-0.5 size-3.5 shrink-0 accent-[color:var(--signal-text)]"
+                  className="mt-0.5"
                 />
                 <span className="min-w-0">
-                  <span className="block text-[13px] font-medium text-[var(--fg)]">
+                  <span className="block text-body-sm font-medium text-foreground">
                     {scope.title}
                   </span>
-                  <span className="mt-1 block text-[12px] leading-relaxed text-[var(--muted-2)]">
+                  <span className="mt-1 block text-meta leading-relaxed text-muted-foreground">
                     {scope.detail}
                   </span>
                 </span>
               </label>
-            );
-          })}
+            ))}
+          </RadioGroup>
         </div>
 
-        <footer className="flex items-center justify-end gap-2 border-t border-[color:var(--line)] px-5 py-3.5">
+        <DialogFooter className="mx-0 mb-0 flex-row items-center justify-end gap-2 rounded-b-xl border-t border-border bg-muted/40 px-5 py-3.5">
           <Button variant="ghost" size="sm" disabled={cleaning} onClick={onClose}>
             取消
           </Button>
@@ -118,8 +120,8 @@ export function CleanupDialog({ cleaning, onClose, onConfirm }: CleanupDialogPro
           >
             {cleaning ? '清理中…' : '确认清理'}
           </Button>
-        </footer>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

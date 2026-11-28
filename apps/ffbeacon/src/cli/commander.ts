@@ -115,7 +115,9 @@ function addArgument(command: Command, arg: CommandArg): void {
  */
 function optionFlags(arg: CommandArg): string {
   const isBoolean = arg.value === 'boolean';
-  const kebab = arg.name.replace(/_/g, '-');
+  // A spec may pin the exact spelling (`--argv`); otherwise the snake_case
+  // identifier becomes the kebab-case flag.
+  const kebab = arg.flag ? arg.flag.slice(2) : arg.name.replace(/_/g, '-');
   const name = arg.negated ? `--no-${kebab}` : `--${kebab}`;
   const value = isBoolean ? '' : ` <${arg.placeholder ?? arg.name}>`;
   if (arg.short) {

@@ -12,12 +12,13 @@ export const PARAMS_CONTRACT = 1 as const;
  * Local SQLite schema. v2 added media/tasks, v3 adds the presets table and the
  * built-in seed rows (interface.md §3, design.md §5).
  */
-export const DB_SCHEMA_VERSION = 3 as const;
+export const DB_SCHEMA_VERSION = 4 as const;
 
-export const APP_VERSION = '0.1.0-phase0';
+export const APP_VERSION = '0.2.0';
 export const DEFAULT_PORT = 7701;
 /** The one REST path both the server and the CLI agree on. */
 export const API_INFO_PATH = '/api/info';
+export const API_DOCTOR_PATH = '/api/doctor';
 export const API_PROBE_PATH = '/api/probe';
 export const API_TASKS_PATH = '/api/tasks';
 export const API_TASK_PATH = '/api/tasks/:id';
@@ -36,6 +37,10 @@ export const API_TASK_THUMBNAIL_PATH = '/api/tasks/:id/thumbnail';
 export const API_EVENTS_PATH = '/api/events';
 export const API_TMP_CLEANUP_PATH = '/api/tmp/cleanup';
 export const API_PRESETS_PATH = '/api/presets';
+export const API_PRESET_PATH = '/api/presets/:id';
+export const API_RAW_PATH = '/api/raw';
+export const API_TASK_VERIFY_PATH = '/api/tasks/:id/verify';
+export const API_SETTINGS_PATH = '/api/settings';
 
 /** `status` default page size (interface.md §4.4). */
 export const DEFAULT_TASK_LIMIT = 200;
@@ -43,3 +48,5 @@ export const DEFAULT_TASK_LIMIT = 200;
 export const MAX_TASK_LIMIT = 1000;
 /** One directory listing stops here; `FsData.truncated` tells the UI. */
 export const FS_ENTRY_LIMIT = 1000;
+/** A task interrupted by a server restart is retried up to this attempt. */
+export const MAX_TASK_ATTEMPTS = 3;

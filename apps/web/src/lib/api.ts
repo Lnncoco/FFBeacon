@@ -3,13 +3,16 @@ import {
   API_INFO_PATH,
   API_MEDIA_FILE_PATH,
   API_MEDIA_THUMBNAIL_PATH,
+  API_PRESET_PATH,
   API_PRESETS_PATH,
   API_PROBE_PATH,
   API_RENDER_PATH,
+  API_SETTINGS_PATH,
   API_TASK_CONFIRM_PATH,
   API_TASK_FILE_PATH,
   API_TASK_REJECT_PATH,
   API_TASK_THUMBNAIL_PATH,
+  API_TASK_VERIFY_PATH,
   API_TASKS_PATH,
   API_TMP_CLEANUP_PATH,
   API_TRIAL_PATH,
@@ -21,10 +24,15 @@ import {
   type FsData,
   fsDataSchema,
   genericEnvelopeSchema,
+  type PresetCreate,
+  type PresetDeleteData,
   type PresetSummary,
+  type PresetUpdate,
   type ProbeData,
   type PublicInfoData,
+  presetDeleteDataSchema,
   presetListDataSchema,
+  presetSummarySchema,
   probeDataSchema,
   publicInfoSchema,
   type RejectRequest,
@@ -33,6 +41,11 @@ import {
   type ReviewTaskResult,
   renderResponseSchema,
   reviewTaskResultSchema,
+  type SettingsPatch,
+  type SettingsUpdateData,
+  type SettingsView,
+  settingsUpdateDataSchema,
+  settingsViewSchema,
   type TaskDetail,
   type TaskListData,
   type TaskLogData,
@@ -47,6 +60,8 @@ import {
   tmpCleanupDataSchema,
   trialPreviewDataSchema,
   trialResponseSchema,
+  type VerifyData,
+  verifyDataSchema,
   type Warning,
 } from '@ffbeacon/contract';
 
@@ -74,7 +89,7 @@ interface SchemaLike<T> {
 }
 
 interface RequestOptions {
-  method?: 'GET' | 'POST';
+  method?: 'GET' | 'POST' | 'PATCH' | 'DELETE';
   body?: unknown;
   signal?: AbortSignal;
   /**
@@ -192,9 +207,42 @@ export async function listTasks(limit: number = DEFAULT_TASK_LIMIT): Promise<Tas
   return (await request(`${API_TASKS_PATH}?limit=${limit}`, taskListDataSchema)).data;
 }
 
-/** Saved presets, seed rows included; read-only in Phase 1. */
+/** Human-editable settings; safe fields only, read with either credential. */
+export async function fetchSettings(): Promise<SettingsView> {
+  return (await request(API_SETTINGS_PATH, settingsViewSchema)).data;
+}
+
+/** Cookie-only; answers `restart_required` when the ffmpeg paths changed. */
+export async function updateSettings(patch: SettingsPatch): Promise<SettingsUpdateData> {
+  return (
+    await request(API_SETTINGS_PATH, settingsUpdateDataSchema, { method: 'PATCH', body: patch })
+  ).data;
+}
+
+/** Saved presets, seed rows included; reads are open, writes are human-only. */
 export async function fetchPresets(): Promise<PresetSummary[]> {
   return (await request(API_PRESETS_PATH, presetListDataSchema)).data.presets;
+}
+
+export async function createPreset(body: PresetCreate): Promise<PresetSummary> {
+  return (await request(API_PRESETS_PATH, presetSummarySchema, { method: 'POST', body })).data;
+}
+
+export async function updatePreset(id: string, body: PresetUpdate): Promise<PresetSummary> {
+  return (
+    await request(API_PRESET_PATH.replace(':id', encodeURIComponent(id)), presetSummarySchema, {
+      method: 'PATCH',
+      body,
+    })
+  ).data;
+}
+
+export async function deletePreset(id: string): Promise<PresetDeleteData> {
+  return (
+    await request(API_PRESET_PATH.replace(':id', encodeURIComponent(id)), presetDeleteDataSchema, {
+      method: 'DELETE',
+    })
+  ).data;
 }
 
 /** Same group, oldest first (the REST page order), for trial comparison. */
@@ -287,6 +335,13 @@ export async function cancelTask(id: string): Promise<CancelData> {
       method: 'POST',
       body: {},
     })
+  ).data;
+}
+
+/** Read-only re-probe of a done task's output; nothing is written. */
+export async function verifyTask(id: string): Promise<VerifyData> {
+  return (
+    await request(API_TASK_VERIFY_PATH.replace(':id', encodeURIComponent(id)), verifyDataSchema)
   ).data;
 }
 

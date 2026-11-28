@@ -1,24 +1,23 @@
 import { cva, type VariantProps } from 'class-variance-authority';
-import { cn } from 'cn';
 import { Slot } from 'radix-ui';
 import type * as React from 'react';
+import { cn } from '@/lib/cn';
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-medium whitespace-nowrap transition-all outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
   {
     variants: {
       variant: {
-        default:
-          'bg-primary text-primary-foreground font-medium shadow-[0_1px_2px_rgba(31,35,40,0.14)] hover:bg-[color-mix(in_oklch,var(--primary),black_8%)] disabled:border-[color:var(--line)] disabled:bg-[color:var(--subtle)] disabled:text-[var(--faint)] disabled:shadow-none',
+        default: 'bg-primary text-primary-foreground shadow-xs hover:bg-primary/90',
         outline:
-          'border-[color:var(--line-strong)] bg-[color:var(--surface)] text-[var(--fg)] hover:bg-[color:var(--subtle)] aria-expanded:bg-[color:var(--subtle)] disabled:opacity-50',
+          'border-border bg-card text-foreground shadow-xs hover:bg-accent hover:text-accent-foreground aria-expanded:bg-accent',
         secondary:
-          'bg-secondary text-secondary-foreground hover:bg-[#e0e5ea] aria-expanded:bg-secondary disabled:opacity-50',
+          'bg-secondary text-secondary-foreground hover:bg-secondary/80 aria-expanded:bg-secondary',
         ghost:
-          'text-[var(--muted-2)] hover:bg-[rgba(31,35,40,0.06)] hover:text-[var(--fg)] aria-expanded:bg-[rgba(31,35,40,0.06)] disabled:opacity-50',
+          'text-muted-foreground hover:bg-accent hover:text-foreground aria-expanded:bg-accent',
         destructive:
-          'border-[color:rgba(207,34,46,0.3)] bg-[rgba(207,34,46,0.06)] text-[var(--danger)] hover:bg-[rgba(207,34,46,0.11)] focus-visible:border-[color:rgba(207,34,46,0.4)] focus-visible:ring-[rgba(207,34,46,0.18)] disabled:opacity-50',
-        link: 'text-[var(--signal-text)] underline-offset-4 hover:underline disabled:opacity-50',
+          'border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/15 focus-visible:border-destructive focus-visible:ring-destructive/20',
+        link: 'text-brand underline-offset-4 hover:underline',
       },
       size: {
         default:

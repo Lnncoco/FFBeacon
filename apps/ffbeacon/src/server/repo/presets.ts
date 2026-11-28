@@ -34,6 +34,10 @@ export function getPresetByName(db: Database, name: string): PresetRow | null {
   return db.query<PresetRow, [string]>('SELECT * FROM presets WHERE name = ?').get(name) ?? null;
 }
 
+export function getPresetById(db: Database, id: string): PresetRow | null {
+  return db.query<PresetRow, [string]>('SELECT * FROM presets WHERE id = ?').get(id) ?? null;
+}
+
 export function insertPreset(db: Database, seq: number, value: PresetWrite): void {
   db.run(
     `INSERT INTO presets (id, seq, name, description, params_json, builtin, created_at, updated_at)
@@ -49,4 +53,19 @@ export function insertPreset(db: Database, seq: number, value: PresetWrite): voi
       value.updated_at,
     ],
   );
+}
+
+export function updatePreset(
+  db: Database,
+  id: string,
+  value: { name: string; description: string; params_json: string; updated_at: string },
+): void {
+  db.run(
+    `UPDATE presets SET name = ?, description = ?, params_json = ?, updated_at = ? WHERE id = ?`,
+    [value.name, value.description, value.params_json, value.updated_at, id],
+  );
+}
+
+export function deletePreset(db: Database, id: string): void {
+  db.run('DELETE FROM presets WHERE id = ?', [id]);
 }

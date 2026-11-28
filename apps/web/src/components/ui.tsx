@@ -1,60 +1,56 @@
-import { cn } from 'cn';
 import type { ReactNode } from 'react';
+import { Badge } from '@/components/ui/badge';
+import { cn } from '@/lib/cn';
 
 /**
- * Workbench panel: a white sheet on the paper canvas, with a quiet header
- * (step number + English eyebrow + Chinese title) and a plain body.
+ * Workbench panel: one titled card on the canvas. Sections are the unit of
+ * layout everywhere — the shell never draws its own card styles.
  */
-export function Card({
-  index,
-  label,
+export function Panel({
+  id,
   title,
-  subtitle,
+  description,
   actions,
   children,
   className,
+  headerClassName,
   bodyClassName,
-  id,
 }: {
-  index?: string;
-  label?: string;
-  title: string;
-  subtitle?: ReactNode;
+  id?: string;
+  title?: ReactNode;
+  description?: ReactNode;
   actions?: ReactNode;
   children: ReactNode;
   className?: string;
+  headerClassName?: string;
   bodyClassName?: string;
-  id?: string;
 }) {
   return (
-    <section id={id} className={cn('panel scroll-mt-24 overflow-hidden', className)}>
-      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-[color:var(--line)] px-5 py-3.5">
-        <div className="flex min-w-0 items-center gap-3">
-          {index ? (
-            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md border border-[color:var(--line)] bg-[color:var(--subtle)] font-mono text-[11px] text-[var(--faint)]">
-              {index}
-            </span>
-          ) : null}
+    <section
+      id={id}
+      className={cn('scroll-mt-24 overflow-hidden rounded-xl border bg-card', className)}
+    >
+      {title !== undefined || actions !== undefined ? (
+        <header
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b px-5 py-3',
+            headerClassName,
+          )}
+        >
           <div className="min-w-0">
-            {label ? <p className="micro leading-none">{label}</p> : null}
-            <h2
-              className={cn(
-                'truncate text-[16px] font-semibold tracking-tight text-[var(--fg)]',
-                label ? 'mt-1' : undefined,
-              )}
-            >
-              {title}
-            </h2>
+            <h2 className="truncate text-body font-semibold tracking-tight">{title}</h2>
+            {description ? (
+              <p className="mt-0.5 text-meta leading-relaxed text-muted-foreground">
+                {description}
+              </p>
+            ) : null}
           </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-3">
-          {subtitle ? (
-            <span className="text-[12.5px] text-[var(--muted-2)]">{subtitle}</span>
+          {actions ? (
+            <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">{actions}</div>
           ) : null}
-          {actions}
-        </div>
-      </header>
-      <div className={cn('px-5 py-5', bodyClassName)}>{children}</div>
+        </header>
+      ) : null}
+      <div className={cn('px-5 py-4', bodyClassName)}>{children}</div>
     </section>
   );
 }
@@ -72,16 +68,16 @@ export function Field({
 }) {
   const valueTone =
     tone === 'danger'
-      ? 'text-[var(--danger)]'
+      ? 'text-destructive'
       : tone === 'muted'
-        ? 'text-[var(--muted-2)]'
-        : 'text-[var(--fg)]';
+        ? 'text-muted-foreground'
+        : 'text-foreground';
   return (
-    <div className="flex items-baseline justify-between gap-6 border-b border-[color:var(--line)] py-2.5 last:border-0">
-      <dt className="shrink-0 text-[12.5px] text-[var(--faint)]">{label}</dt>
+    <div className="flex items-baseline justify-between gap-6 border-b py-2 last:border-0">
+      <dt className="shrink-0 text-meta text-muted-foreground">{label}</dt>
       <dd
         className={cn(
-          'min-w-0 break-words text-right text-[13px] leading-relaxed',
+          'min-w-0 break-words text-right text-body-sm leading-relaxed',
           mono && 'font-mono',
           valueTone,
         )}
@@ -92,10 +88,47 @@ export function Field({
   );
 }
 
-export type PillTone = 'ok' | 'warn' | 'idle' | 'danger' | 'live';
+export type PillTone = 'ok' | 'warn' | 'idle' | 'danger' | 'live' | 'attention';
+
+const PILL_TONE: Record<PillTone, string> = {
+  ok: 'border-success/30 bg-success/10 text-success',
+  warn: 'border-warning/30 bg-warning/10 text-warning',
+  idle: 'border-border bg-muted text-muted-foreground',
+  danger: 'border-destructive/30 bg-destructive/10 text-destructive',
+  live: 'border-brand/35 bg-brand/10 text-brand',
+  attention: 'border-attention/30 bg-attention/10 text-attention',
+};
 
 export function Pill({ tone, children }: { tone: PillTone; children: ReactNode }) {
-  return <span className={cn('pill', `pill--${tone}`)}>{children}</span>;
+  return (
+    <Badge
+      variant="outline"
+      className={cn('gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium', PILL_TONE[tone])}
+    >
+      <span className="size-1.5 rounded-full bg-current" aria-hidden="true" />
+      {children}
+    </Badge>
+  );
+}
+
+const DOT_TONE = {
+  live: 'bg-brand',
+  ok: 'bg-success',
+  warn: 'bg-warning',
+  attention: 'bg-attention',
+  danger: 'bg-destructive',
+  idle: 'bg-muted-foreground/50',
+} as const;
+
+export type DotTone = keyof typeof DOT_TONE;
+
+export function Dot({ tone = 'idle', className }: { tone?: DotTone; className?: string }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn('inline-block size-[7px] shrink-0 rounded-full', DOT_TONE[tone], className)}
+    />
+  );
 }
 
 /** Static product mark: a beacon core inside two fixed rings. */
@@ -112,28 +145,13 @@ export function BeaconMark({
     <div className="flex flex-col items-center justify-center gap-4 text-center">
       <div className={cn('beacon', compact ? 'size-20' : 'size-28')}>
         <span className="beacon-ring inset-0" />
-        <span className="beacon-ring inset-[24%] border-[color:var(--signal-halo-strong)]" />
+        <span className="beacon-ring inset-[24%] opacity-50" />
         <span className="beacon-core size-2.5" />
       </div>
-      {label ? <p className="text-[13.5px] font-medium text-[var(--fg)]">{label}</p> : null}
+      {label ? <p className="text-body font-medium text-foreground">{label}</p> : null}
       {hint ? (
-        <p className="max-w-[340px] text-[12.5px] leading-relaxed text-[var(--faint)]">{hint}</p>
+        <p className="max-w-[340px] text-body-sm leading-relaxed text-muted-foreground">{hint}</p>
       ) : null}
     </div>
-  );
-}
-
-export function SkeletonCard({ title }: { title: string }) {
-  return (
-    <section className="panel overflow-hidden">
-      <header className="border-b border-[color:var(--line)] px-5 py-3.5">
-        <div className="text-[13px] text-[var(--muted-2)]">{title}</div>
-      </header>
-      <div className="space-y-3 px-5 py-5">
-        <div className="h-3 w-3/5 animate-pulse rounded bg-[rgba(31,35,40,0.07)]" />
-        <div className="h-3 w-4/5 animate-pulse rounded bg-[rgba(31,35,40,0.07)]" />
-        <div className="h-3 w-2/5 animate-pulse rounded bg-[rgba(31,35,40,0.07)]" />
-      </div>
-    </section>
   );
 }

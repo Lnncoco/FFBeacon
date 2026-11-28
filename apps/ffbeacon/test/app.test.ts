@@ -46,7 +46,8 @@ function harness(
   const db = openDatabase(join(dbDir, 'ffbeacon.db'));
 
   const ctx: ServerContext = {
-    version: '0.1.0-phase0',
+    version: '0.2.0',
+    commit: 'test-commit',
     bootId: 'boot-test',
     startedAt: Date.now() - 5000,
     pid: 4242,
@@ -91,7 +92,7 @@ describe('GET /api/info (public shape)', () => {
     const body = await envelope(response);
     expect(body.ok).toBe(true);
     const info = publicInfoSchema.parse(body.data);
-    expect(info.version).toBe('0.1.0-phase0');
+    expect(info.version).toBe('0.2.0');
     expect(info.schema).toBe(1);
     expect(info.params_contract).toBe(1);
     expect(info.server.port).toBe(7701);
@@ -105,6 +106,7 @@ describe('GET /api/info (public shape)', () => {
 
     const raw = body.data as Record<string, unknown>;
     expect(Object.keys(raw).sort()).toEqual([
+      'commit',
       'config',
       'counts',
       'ffmpeg',

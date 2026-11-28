@@ -37,21 +37,28 @@ import { readCounts, readMeta } from './db';
 import { AppError } from './errors';
 import { json } from './http';
 import { cancelRoute } from './routes/cancel';
+import { doctorRoute } from './routes/doctor';
 import { eventsRoute } from './routes/events';
 import { fsRoute } from './routes/fs';
 import { taskLogRoute } from './routes/log';
 import { mediaFileRoute, mediaThumbnailRoute } from './routes/media';
 import { presetsRoute } from './routes/presets';
 import { probeRoute } from './routes/probe';
+import { rawRoute } from './routes/raw';
 import { renderRoute } from './routes/render';
 import { confirmRoute, rejectRoute } from './routes/review';
+import { settingsRoute } from './routes/settings';
 import { taskDetailRoute, taskFileRoute, taskListRoute, taskThumbnailRoute } from './routes/tasks';
 import { tmpCleanupRoute } from './routes/tmp';
 import { trialPreviewRoute, trialRoute } from './routes/trial';
+import { verifyRoute } from './routes/verify';
 import type { TaskRunner } from './runner';
+import type { DoctorIo } from './service/doctor';
 import type { FsIo } from './service/fs';
 import type { ProbeIo } from './service/probe';
+import type { RawIo } from './service/raw';
 import type { ThumbnailRunner } from './service/thumbnail';
+import type { VerifyIo } from './service/verify';
 import { createEventBus, type EventBus } from './sse';
 import { looksLikeAsset, readWebAsset } from './static';
 
@@ -59,10 +66,15 @@ export interface ServerDeps {
   probeIo?: ProbeIo;
   fsIo?: FsIo;
   thumbnailRun?: ThumbnailRunner;
+  doctorIo?: DoctorIo;
+  rawIo?: RawIo;
+  verifyIo?: VerifyIo;
 }
 
 export interface ServerContext {
   version: string;
+  /** Git commit of this build, or null when the build carries none. */
+  commit: string | null;
   bootId: string;
   startedAt: number;
   pid: number;
@@ -83,6 +95,8 @@ export interface ServerContext {
   events?: EventBus;
   execution: Config['execution'];
   documents: Config['documents'];
+  /** `output.default_dir`; live value updated by `PATCH /api/settings`. */
+  outputDir?: string | null;
   /** Started by `serve`; tests that only exercise REST may omit it. */
   runner?: TaskRunner;
 }
@@ -134,11 +148,15 @@ export function createApp(ctx: ServerContext): Hono {
     probe: (c) => probeRoute(c, ctx),
     status: (c) => taskListRoute(c, ctx),
     show: (c) => taskDetailRoute(c, ctx),
+    config: (c) => settingsRoute(c, ctx),
+    doctor: (c) => doctorRoute(c, ctx),
     presets: (c) => presetsRoute(c, ctx),
     trial: (c) => trialRoute(c, ctx),
     render: (c) => renderRoute(c, ctx),
     cancel: (c) => cancelRoute(c, ctx),
     log: (c) => taskLogRoute(c, ctx),
+    raw: (c) => rawRoute(c, ctx),
+    verify: (c) => verifyRoute(c, ctx),
   };
 
   const requireAuth: MiddlewareHandler = async (c, next) => {
@@ -152,6 +170,56 @@ export function createApp(ctx: ServerContext): Hono {
           'unauthorized',
           'Authentication is required.',
           'Send `Authorization: Bearer <token>` from server.json, or open the UI to get a session cookie.',
+        ),
+      ),
+      401,
+    );
+  };
+
+  // `raw` executes arbitrary tool arguments, so only the Bearer token may call
+  // it; the browser session is deliberately not accepted (interface.md §5.3).
+  const requireBearerOnly: MiddlewareHandler = async (c, next) => {
+    if (hasValidToken(c, ctx.token)) {
+      await next();
+      return;
+    }
+    return json(
+      errorEnvelope(
+        makeError(
+          'unauthorized',
+          'This endpoint is reserved for the server Bearer token.',
+          'Use the CLI; the browser UI cannot execute raw tool commands.',
+        ),
+      ),
+      401,
+    );
+  };
+
+  // Review is a human decision: only the UI session cookie may confirm or
+  // reject (interface.md §5.4). A Bearer caller gets `human_only`, not 401.
+  const requireHumanSession: MiddlewareHandler = async (c, next) => {
+    if (hasValidSession(c, ctx.token)) {
+      await next();
+      return;
+    }
+    if (hasValidToken(c, ctx.token)) {
+      return json(
+        errorEnvelope(
+          makeError(
+            'human_only',
+            'This action is reserved for a human in the FFBeacon UI.',
+            'Open the FFBeacon UI; agents can read but not write human-only resources (review, settings, presets).',
+          ),
+        ),
+        403,
+      );
+    }
+    return json(
+      errorEnvelope(
+        makeError(
+          'unauthorized',
+          'Authentication is required.',
+          'Open the FFBeacon UI to get a session cookie.',
         ),
       ),
       401,
@@ -173,6 +241,12 @@ export function createApp(ctx: ServerContext): Hono {
         }
         return requireAuth(c, next);
       });
+      if (route.human_only) {
+        app.use(route.path, (c, next) => requireHumanSession(c, next));
+      }
+      if (route.token_only) {
+        app.use(route.path, (c, next) => requireBearerOnly(c, next));
+      }
       if (route.method === 'GET') {
         app.get(route.path, handler);
       } else if (route.method === 'POST') {
@@ -220,38 +294,14 @@ export function createApp(ctx: ServerContext): Hono {
 
   // Review is a human decision: only the UI session cookie may confirm or
   // reject (interface.md §5.4). A Bearer caller gets `human_only`, not 401.
-  const requireHumanSession: MiddlewareHandler = async (c, next) => {
-    if (hasValidSession(c, ctx.token)) {
-      await next();
-      return;
-    }
-    if (hasValidToken(c, ctx.token)) {
-      return json(
-        errorEnvelope(
-          makeError(
-            'human_only',
-            'Confirming or rejecting a draft is a human action.',
-            'Open the FFBeacon UI and review the draft there; agents can read `show` but not confirm.',
-          ),
-        ),
-        403,
-      );
-    }
-    return json(
-      errorEnvelope(
-        makeError(
-          'unauthorized',
-          'Authentication is required.',
-          'Open the FFBeacon UI to get a session cookie.',
-        ),
-      ),
-      401,
-    );
-  };
   app.use(API_TASK_CONFIRM_PATH, requireHumanSession);
   app.post(API_TASK_CONFIRM_PATH, (c) => confirmRoute(c, ctx));
   app.use(API_TASK_REJECT_PATH, requireHumanSession);
   app.post(API_TASK_REJECT_PATH, (c) => rejectRoute(c, ctx));
+
+  // Settings, presets, and review are human-only where the registry says so;
+  // the auth middleware above already ran. Settings are readable with either
+  // credential but only a browser session may change them (interface.md §7/§8).
   app.use(API_MEDIA_FILE_PATH, requireAuth);
   app.on(['GET', 'HEAD'], API_MEDIA_FILE_PATH, (c) => mediaFileRoute(c, ctx));
 
@@ -348,6 +398,7 @@ function infoHandler(c: Context, ctx: ServerContext): Response {
   if (c.req.query('full') === '1') {
     const data: InfoData = infoDataSchema.parse({
       version: ctx.version,
+      commit: ctx.commit,
       schema: ENVELOPE_SCHEMA_VERSION,
       params_contract: meta.params_contract,
       seq: meta.seq,
@@ -366,6 +417,7 @@ function infoHandler(c: Context, ctx: ServerContext): Response {
 
   const data: PublicInfoData = publicInfoSchema.parse({
     version: ctx.version,
+    commit: ctx.commit,
     schema: ENVELOPE_SCHEMA_VERSION,
     params_contract: meta.params_contract,
     server,

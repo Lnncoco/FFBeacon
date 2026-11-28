@@ -6,6 +6,7 @@ import {
   type ErrorInfo,
   errorCodeSchema,
   errorInfoSchema,
+  type TaskBuild,
   type TaskCompiled,
   type TaskDetail,
   type TaskKind,
@@ -13,6 +14,7 @@ import {
   type TaskPhase,
   type TaskStatus,
   type TaskSummary,
+  taskBuildSchema,
   taskCompiledSchema,
   taskKindSchema,
   taskMetricsSchema,
@@ -55,6 +57,8 @@ export interface TaskRow {
   confirmed_at: string | null;
   log_path: string | null;
   created_by: string | null;
+  attempt: number;
+  run_meta_json: string | null;
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
@@ -169,6 +173,7 @@ export function toTaskSummary(row: TaskRow): TaskSummary {
     seq: row.seq,
     kind: parseKind(row.kind),
     status,
+    attempt: row.attempt > 0 ? row.attempt : 1,
     ...deriveTaskState(status),
     group_id: row.group_id,
     source_name: nameOf(row.source_path_snapshot),
@@ -207,6 +212,10 @@ export function toTaskDetail(row: TaskRow, mediaRow: MediaRow | null): TaskDetai
     params: parseJsonObject(row.params_json),
     params_hash: row.params_hash,
     params_contract: row.params_contract,
+    build: {
+      created: parseBuild(row.compile_meta_json),
+      runner: parseBuild(row.run_meta_json),
+    },
     compiled: parseCompiled(row.compile_meta_json),
     argv: parseStringArray(row.argv_json),
     metrics: parseMetrics(row.metrics_json),
@@ -290,6 +299,17 @@ function parseCompiled(text: string | null): TaskCompiled | null {
         }
       : meta;
   const parsed = taskCompiledSchema.safeParse(candidate);
+  return parsed.success ? parsed.data : null;
+}
+
+/** `build` is stored next to the compiled plan and in `run_meta_json`. */
+function parseBuild(text: string | null): TaskBuild | null {
+  const meta = parseJsonObject(text);
+  const build = meta?.build;
+  if (typeof build !== 'object' || build === null || Array.isArray(build)) {
+    return null;
+  }
+  const parsed = taskBuildSchema.safeParse(build);
   return parsed.success ? parsed.data : null;
 }
 
@@ -522,7 +542,11 @@ export function findReusableTrial(db: Database, query: ReuseQuery): TaskRow | nu
 
 function sameMeasureContext(value: unknown, expected: ReuseMeasureContext): boolean {
   const ctx = objectValue(value);
-  if (!ctx || ctx.version !== expected.version || ctx.reference_chain !== expected.reference_chain) {
+  if (
+    !ctx ||
+    ctx.version !== expected.version ||
+    ctx.reference_chain !== expected.reference_chain
+  ) {
     return false;
   }
   const ranges = ctx.sample_ranges;
@@ -676,19 +700,24 @@ export function rejectDraftTask(
   );
 }
 
-export function markTaskRunning(db: Database, id: string, nowIso: string): TaskRow | null {
+export function markTaskRunning(
+  db: Database,
+  id: string,
+  nowIso: string,
+  runMetaJson: string | null = null,
+): TaskRow | null {
   return casWrite(
     db,
     id,
     (seq) =>
       db
-        .query<{ changes: number }, [number, string, string]>(
+        .query<{ changes: number }, [number, string | null, string, string]>(
           `UPDATE tasks SET
-           seq = ?, status = 'running', phase = 'encoding',
+           seq = ?, status = 'running', phase = 'encoding', run_meta_json = COALESCE(?, run_meta_json),
            started_at = COALESCE(started_at, ?), error_code = NULL, error_json = NULL
          WHERE id = ? AND status = 'queued'`,
         )
-        .run(seq, nowIso, id).changes,
+        .run(seq, runMetaJson, nowIso, id).changes,
   );
 }
 
@@ -714,6 +743,32 @@ export function updateTaskProgress(db: Database, id: string, value: ProgressWrit
          WHERE id = ? AND status = 'running'`,
         )
         .run(seq, value.progress, value.speed, value.eta_seconds, value.phase ?? null, id).changes,
+  );
+}
+
+/**
+ * Moves only the phase while the encoder still owns the row, and only forward
+ * from an expected phase. A late `progress=end` line can arrive after
+ * `finalizing`/`verifying` was written; without `from` that would move the
+ * row back to `muxing`.
+ */
+export function updateTaskPhase(
+  db: Database,
+  id: string,
+  phase: TaskPhase,
+  from: TaskPhase[],
+): TaskRow | null {
+  const allowed = from.length > 0 ? ` OR phase IN (${from.map(() => '?').join(', ')})` : '';
+  return casWrite(
+    db,
+    id,
+    (seq) =>
+      db
+        .query<{ changes: number }, [number, string, string, ...string[]]>(
+          `UPDATE tasks SET seq = ?, phase = ?
+           WHERE id = ? AND status = 'running' AND (phase IS NULL${allowed})`,
+        )
+        .run(seq, phase, id, ...from).changes,
   );
 }
 
@@ -772,6 +827,33 @@ export function cancelTaskRow(db: Database, id: string, nowIso: string): TaskRow
          WHERE id = ? AND status IN ('draft', 'queued', 'running')`,
         )
         .run(seq, nowIso, id).changes,
+  );
+}
+
+/**
+ * running -> queued for a boot retry. The partial output is not touched here:
+ * the next attempt overwrites it, and a trial partial is swept by retention.
+ * `warnings_json` keeps the reason the first attempt ended, so the retry does
+ * not erase the evidence that the server restarted.
+ */
+export function requeueInterruptedTask(
+  db: Database,
+  id: string,
+  value: { nowIso: string; maxAttempts: number; warningsJson: string },
+): TaskRow | null {
+  return casWrite(
+    db,
+    id,
+    (seq) =>
+      db
+        .query<{ changes: number }, [number, string, string, number]>(
+          `UPDATE tasks SET
+           seq = ?, status = 'queued', progress = NULL, phase = NULL, speed = NULL,
+           eta_seconds = NULL, error_code = NULL, error_json = NULL, finished_at = NULL,
+           warnings_json = ?, attempt = attempt + 1
+         WHERE id = ? AND status = 'running' AND attempt < ?`,
+        )
+        .run(seq, value.warningsJson, id, value.maxAttempts).changes,
   );
 }
 

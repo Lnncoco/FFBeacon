@@ -11,6 +11,7 @@ const STATUS_BY_CODE: Partial<Record<ErrorCode, number>> = {
   parameter_invalid: 400,
   params_file_invalid: 400,
   params_file_unreadable: 400,
+  config_invalid: 409,
   input_unreadable: 400,
   input_incomplete: 400,
   fs_path_invalid: 400,

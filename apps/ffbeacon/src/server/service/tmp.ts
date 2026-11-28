@@ -8,6 +8,8 @@ import { listTaskArtifactRows } from '../repo/tasks';
 
 /** Done trial artifacts younger than this stay available for review. */
 export const TRIAL_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Raw `run` tool logs are not tied to a task row; keep a week for postmortems. */
+export const RAW_LOG_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 const LIVE_STATUSES = new Set(['queued', 'running']);
 
@@ -88,6 +90,11 @@ export function cleanupTrialTemp(
       result.kept_files += 1;
     }
   }
+
+  // Logs follow the artifact they explain, so `data/logs` does not grow
+  // forever: trial logs live as long as their retention window, render logs
+  // are never touched here, and raw tool logs expire on their own clock.
+  sweepLogs(dataDir, mode, now, retentionMs, rows, latestDoneByGroup, result);
   return result;
 }
 
@@ -169,6 +176,117 @@ function shouldKeep(
     return true;
   }
   return now - timestampOf(row) <= retentionMs;
+}
+
+function sweepLogs(
+  dataDir: string,
+  mode: TmpCleanupMode,
+  now: number,
+  retentionMs: number,
+  rows: Map<string, ReturnType<typeof listTaskArtifactRows>[number]>,
+  latestDoneByGroup: Map<string, string>,
+  result: TrialCleanupResult,
+): void {
+  const logsDir = dataPaths(dataDir).logsDir;
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(logsDir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    const path = join(logsDir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'raw') {
+        sweepRawLogs(path, mode, now, result);
+      }
+      continue;
+    }
+    const size = fileBytes(path);
+    if (size === null) {
+      continue;
+    }
+    if (!entry.name.endsWith('.log')) {
+      continue;
+    }
+    const id = entry.name.slice(0, -'.log'.length);
+    const row = rows.get(id);
+    const keep = row
+      ? logShouldKeep(row, mode, now, retentionMs, latestDoneByGroup)
+      : ageOf(path, now) <= retentionMs;
+    if (keep) {
+      continue;
+    }
+    try {
+      rmSync(path, { force: true });
+      result.removed_files += 1;
+      result.freed_bytes += size;
+    } catch {
+      result.kept_files += 1;
+    }
+  }
+}
+
+/** Trial logs expire with their artifact; renders keep theirs until removed. */
+function logShouldKeep(
+  row: ReturnType<typeof listTaskArtifactRows>[number],
+  mode: TmpCleanupMode,
+  now: number,
+  retentionMs: number,
+  latestDoneByGroup: Map<string, string>,
+): boolean {
+  if (row.kind !== 'trial') {
+    return true;
+  }
+  if (row.pinned === 1 || LIVE_STATUSES.has(row.status)) {
+    return true;
+  }
+  if (mode === 'all') {
+    return false;
+  }
+  if (row.status === 'done' && latestDoneByGroup.get(row.group_id ?? row.id) === row.id) {
+    return true;
+  }
+  return now - timestampOf(row) <= retentionMs;
+}
+
+function sweepRawLogs(
+  rawDir: string,
+  mode: TmpCleanupMode,
+  now: number,
+  result: TrialCleanupResult,
+): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(rawDir);
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const path = join(rawDir, name);
+    const size = fileBytes(path);
+    if (size === null) {
+      continue;
+    }
+    if (mode !== 'all' && ageOf(path, now) <= RAW_LOG_RETENTION_MS) {
+      continue;
+    }
+    try {
+      rmSync(path, { force: true });
+      result.removed_files += 1;
+      result.freed_bytes += size;
+    } catch {
+      result.kept_files += 1;
+    }
+  }
+}
+
+function ageOf(path: string, now: number): number {
+  try {
+    return Math.max(0, now - statSync(path).mtimeMs);
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
 }
 
 function timestampOf(row: { finished_at: string | null; created_at: string }): number {

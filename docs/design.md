@@ -1,289 +1,299 @@
-# FFBeacon 设计（V1）
+# FFBeacon 设计
 
-- 状态：设计定稿，Phase 0 骨架已落地
-- 更新：2026-11-19
-- 接口细节见 [interface.md](interface.md)；FFmpeg 机制见 [knowledge/ffmpeg-model.md](knowledge/ffmpeg-model.md)；编码器映射见 [knowledge/encoder-matrix.md](knowledge/encoder-matrix.md)
+- 状态：目标设计（2026-11-28）
+- 契约细节见 [spec.md](spec.md)；实现状态见 [plan.md](plan.md)；FFmpeg 机制见 [ffmpeg.md](ffmpeg.md)
 
 ## 1. 产品
 
-FFmpeg 能力很强，但"选编码器、定质量、判断兼容性"的成本挡住了普通用户。FFBeacon 把这件事做成三步：
+FFmpeg 能力很强，但“选编码器、定质量、判断兼容性”的成本挡住了普通用户。FFBeacon 把这件事做成三步：
 
-1. 用户给源文件；AI 或人选择参数；
-2. 系统 probe 源、跑几组试编码，比较体积与画质；
+1. 用户给源文件；AI 或人选择参数。
+2. 系统 probe 源、生成候选、跑试编码，比较体积与画质。
 3. 人在网页上看画面、看指标、确认，真正出片。
 
-**差异点**：AI 与人类共用同一份任务与事实，不存在"AI 一套、界面一套"。
+**差异点**：AI 与人类共用同一份任务与事实，不存在“AI 一套、界面一套”。
 
 **用户**：需要把视频压到能发出去/能存下的普通人；能调脚本的半专业用户；外部 agent。
 
-**不做**：专业转码农场、复杂 filtergraph 创作、多用户、集群。
+## 2. 范围
 
-## 2. V1 范围
+### 2.1 做
 
-| 做                                                                      | 不做                                          |
-| ----------------------------------------------------------------------- | --------------------------------------------- |
-| 单文件压缩：编码器 / 质量 / 码率 / 分辨率 / 速度档 / 音频 / 封装 / 裁剪 | 任意 filtergraph、多输入拼接                  |
-| 文件选择器、输出目录选择、路径输入；源与产物 Range 播放；缩略图         | 浏览器大文件上传、完整文件管理器              |
-| probe、inspect 深度技术信息、doctor、preset 读取；3 个种子预设          | 插件系统、watchfolder、MediaInfo 全字段对齐   |
-| 批量试编码 + 体积 / SSIM 对比 + 同组比较（详情含 PSNR）                 | 规则引擎/自动选参、Encoder Ledger、预算三件套 |
-| trial → 人看画面 → 用某个 trial 建交付草稿 → 确认出片                   | AI 直接交付、自动确认                         |
-| 浏览器界面 + 设置抽屉 + 预设管理                                        | 多用户、远程部署                              |
-| `raw` 原版 ffmpeg/ffprobe 诊断透传                                      | 在界面暴露任意命令执行                        |
+| 能力       | 具体内容                                                               |
+| ---------- | ---------------------------------------------------------------------- |
+| 单文件压缩 | 编码器 / 质量 / 码率 / 目标体积 / 分辨率 / 速度档 / 音频 / 封装 / 裁剪 |
+| HDR 源     | 默认自动 tonemap 到 SDR；`none` 才保留原样并显式提示                   |
+| 源特征处理 | rotation、VFR、奇数尺寸、非方形像素、10-bit、多音轨、字幕              |
+| 事实采集   | probe 决策摘要；inspect 深度技术档案；doctor 本机能力                  |
+| 候选与预估 | `suggest` 返回 2–3 档参数与体积/时长预估；`trial --auto` 直接创建      |
+| 目标体积   | `target_size_mb` 两遍码控，命中体积上限                                |
+| 批量试编码 | 同组 trial、体积/码率/可选 SSIM 对比、缩略图与预览                     |
+| 交付       | 从 trial 派生 render 草稿 → 人看画面 → 确认/拒绝 → 出片 → verify       |
+| 界面       | 队列、历史、审查、新建、比较、设置、预设、文件选择、预览               |
+| 机器接口   | 19 条 JSON CLI 命令、REST、SSE、`schema` 自描述                        |
+| 诊断       | 原始 argv 与 stderr 保留；`raw` 绕开工具复现；失败带 code/hint         |
+| 运行形态   | 单 `ffbeacon.exe`，自带前端资源；ffmpeg 外置                           |
 
-V1 不引入 MediaInfo 依赖；`inspect` 覆盖决策字段与主要技术档案，剩余用 `raw --tool ffprobe`。
+### 2.2 不做
 
-V1 明确不支持 HDR tonemap：遇到 HDR 源返回 `hdr_unsupported` 与 hint，不静默输出发灰画面。
+- 专业转码农场、多用户、集群调度。
+- 任意 filtergraph、多输入拼接、自由命令行输入（`raw` 仅诊断）。
+- 浏览器大文件上传；拖入不作为路径来源。
+- MediaInfo 依赖；插件系统；watchfolder；自动确认。
+- 内核内 LLM 调用、对话界面、提示词存储。
+- 桌面壳；浏览器就是界面（不做 Tauri / Electron 封装）。
+
+### 2.3 运行依赖
+
+运行只需要 `ffmpeg` 与 `ffprobe`（同一构建）。缺失时服务照常启动，任务入口禁用并给下载入口；FFBeacon 不代下载、不打包。V1 不依赖 MediaInfo、Python、Node 或系统浏览器以外的组件。
 
 ## 3. 运行形态
 
-| 项     | 决定                                                                                                                                          |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| 发布物 | 单个 `ffbeacon.exe`，自带 Bun 运行时与前端资源（实测约 115 MB）                                                                               |
-| 启动   | 无参数运行 = 起服务 + 打开默认浏览器；已有实例在跑时只打开浏览器；`--no-open` 供自动化与桌面壳                                                |
-| 单实例 | 数据目录 `server.lock` 独占锁；`server.json` 带 `port`、`pid`、`boot_id`、`token`；存活判断靠 `/api/info`，不靠端口猜测                       |
-| 端口   | 默认 7701；未显式 `--port` 且被占用时自动改用系统分配端口并写回 `server.json`；显式端口冲突返回 `port_in_use`                                 |
-| 服务   | 仅监听 `127.0.0.1`；`--port 0` 由系统分配                                                                                                     |
-| 鉴权   | CLI 用 `server.json` 的 Bearer token；UI 由 HTML 响应下发 HttpOnly 会话 cookie，公开 `/api/info` 最小形状除外；token 不进 URL                 |
-| 数据   | 默认 `%LOCALAPPDATA%\FFBeacon`；仅 `--portable` 或旁侧 `portable.marker` 时用可执行文件旁 `data/`；含 db、logs、tmp、config.json、server.json |
-| ffmpeg | 外置：配置 → `bin/` → `PATH`；`ffmpeg` 与 `ffprobe` 必须同构建；缺失时界面提示、任务禁用                                                      |
-| 桌面   | 后置：Tauri v2 加载同一 `dist/`，以 sidecar 启动同一 exe；启动前先探活再决定是否拉起 sidecar                                                  |
+| 项     | 决定                                                                                           |
+| ------ | ---------------------------------------------------------------------------------------------- |
+| 发布物 | 单个 `ffbeacon.exe`，自带 Bun 运行时与前端资源（约 115 MB）                                    |
+| 启动   | 无参数 = 起服务 + 打开浏览器；已有实例只打开浏览器；`--no-open` 给自动化与桌面壳               |
+| 单实例 | 数据目录独占锁；`server.json` 记录端口、pid、boot_id、token；存活判断靠 `/api/info`            |
+| 端口   | 默认 7701；隐式端口被占自动改用系统分配；显式 `--port` 冲突返回 `port_in_use`                  |
+| 服务   | 仅监听 `127.0.0.1`                                                                             |
+| 鉴权   | CLI 用 `server.json` 的 Bearer token；UI 由 HTML 响应下发 HttpOnly 会话 cookie；token 不进 URL |
+| 数据   | 默认 `%LOCALAPPDATA%\FFBeacon`；`--portable` 时用可执行文件旁 `data/`                          |
+| ffmpeg | 配置 → `bin/` → `PATH`；`ffmpeg` 与 `ffprobe` 必须同构建                                       |
 
-服务窗口是 V1 的真实形态：双击 exe 会出现控制台。它必须明确提示"关闭窗口即停止服务"；如果面向完全不懂命令行的用户，需要提前做 Tauri 托盘，而不是让用户猜。
+服务窗口是 V1 的真实形态：双击 exe 会出现控制台，必须提示“关闭窗口即停止服务”。
 
 ## 4. 架构
 
 ```
 Web UI ──┐
-CLI    ──┼─> Hono on Bun.serve ──> service（唯一实现）──> SQLite（唯一写入方）
+CLI    ──┼─> Hono on Bun.serve ──> service（唯一业务判断）──> SQLite（唯一写入方）
 MCP*   ──┘                       └─> Runner（唯一 ffmpeg 执行方）
 
 * MCP 为后置适配器，复用同一 service。
 ```
 
 - 三个适配器只做解析与序列化，业务判断只在 service。
-- `TaskSummary` 用于列表、SSE；`TaskDetail` 用于 `show`。两者由同一 service 产出，不做 AI/UI 两套形状。
+- `TaskSummary` 用于列表、SSE；`TaskDetail` 用于 `show`。两者由同一 service 产出。
 - 每次写入分配全局单调 `seq`；UI 按 `seq` 收敛，CLI 用 `status --since` 增量轮询，SSE 事件 id 同用 `seq`。
 - 终态迁移用 CAS，避免 cancel 与 done 互相覆盖。
 - 内核不含任何 LLM 代码、对话界面或提示词。
 
-### 4.1 代码布局
+## 5. 代码布局
 
-仓库顶层只放 FFBeacon 自己的内容；其他项目不进入 workspace。
+本仓库只包含 FFBeacon 自己的内容，不混入其他项目。
+
+### 5.1 目标树
 
 ```text
 apps/
   ffbeacon/                    # 单二进制：server + CLI + runner
     src/
-      main.ts                  # 入口：CLI 分发 / 起服务
-      cli/                     # 命令解析、HTTP 客户端、输出格式
+      main.ts                  # 进程入口：argv → serve/CLI，统一错误与退出码
+      stdio.ts                 # 终端输出原语（stdout JSON、stderr 日志），CLI 与 serve 共用
+      cli/
+        actions.ts             # 每条命令的实现：调 HTTP、组装输出
+        commander.ts           # 从 CommandSpec 生成 commander 程序
+        client.ts              # 服务发现：候选目录、server.json、探活
+        request.ts             # 单次带鉴权的 JSON 调用
+        wait.ts                # wait 轮询循环
       server/
-        app.ts                 # Hono app、中间件、统一错误出口
-        auth.ts                # token、cookie、Origin 校验
-        sse.ts                 # 事件总线 + 重放缓冲
-        config.ts              # config.json 读写/校验
-        routes/                # tasks/media/presets/doctor/raw/fs/files/settings
-        service/               # 业务判断唯一所在地
-        db/                    # 打开、pragma、迁移、领域 repo
-        runner/                # 队列、spawn、进度、进程树终止、清理
+        app.ts                 # Hono 装配、中间件、鉴权闸门、统一错误出口
+        serve.ts               # 进程生命周期：配置→锁→端口→db→runner→恢复→开浏览器
+        runner.ts              # 队列、spawn、进度、取消、清理钩子
+        sse.ts                 # 事件总线 + 重放
+        auth.ts                # token、cookie、Origin/Host 校验
+        db.ts                  # 打开 SQLite、pragma、迁移入口
+        config.ts              # config.json 读写与容错
+        paths.ts               # 数据目录、可执行文件目录、各子路径
+        lock.ts                # 单实例锁与接管
+        listen.ts              # 端口策略
+        reply.ts               # 响应信封、JSON body 读取、校验错误映射
+        errors.ts              # AppError 与错误码
+        static.ts              # 嵌入 embed/ 的静态资源与 SPA 回退
+        server-json.ts         # server.json 读写
+        fs-json.ts             # 原子写 JSON
+        build.ts               # version/commit/boot_id 构建标识
+        hash.ts                # 源文件采样指纹
+        ffmpeg-path.ts         # ffmpeg/ffprobe 路径解析与版本
+        ffprobe-run.ts         # 运行 ffprobe 并取 JSON
+        process.ts             # 子进程执行、stderr 尾部、超时
+        routes/                # 端点薄层：解析入参 → service → 序列化
+        services/              # 业务判断唯一所在地
+        repositories/          # SQL 与行映射，唯一写库处
+    embed/                     # 构建生成的前端资源，不入库
   web/                         # React + Vite；只依赖 contract
     src/
-      routes/
-      features/                # tasks/new-job/review/presets/settings
-      components/ui/           # shadcn
-      lib/                     # api/sse/query/format
+      main.tsx                 # 挂载
+      App.tsx                  # 页面壳与状态组合
+      components/              # 功能组件（队列、详情、新建、比较、设置、预设）
+        ui/                    # shadcn 原子组件
+        layout.tsx             # 自研布局原语（Panel/Pill/Dot）
+      lib/                     # api、hooks、路由、纯逻辑
 packages/
-  contract/                    # 纯 Zod/类型：params、task、api、events、errors、commands、config
-  ffmpeg/                      # 纯函数：capabilities、compiler、probe、progress、metrics
+  contract/                    # 纯 Zod/类型：参数、task、API、事件、错误、命令、配置
+  ffmpeg/                      # 纯函数：capabilities、compiler、probe、progress
 docs/
 ```
 
-### 4.2 依赖方向
+### 5.2 目录职责
+
+| 目录                 | 职责                                          | 禁止                               |
+| -------------------- | --------------------------------------------- | ---------------------------------- |
+| `cli/`               | 解析参数、调用服务、格式化输出                | 业务判断、SQL、直接 spawn ffmpeg   |
+| `server/routes/`     | 一个端点：解析入参、调一个 service、写信封    | SQL、ffmpeg、跨 route 复用业务逻辑 |
+| `server/services/`   | 业务判断、事务边界、调用 repository/runner/ffmpeg | HTTP 类型、直接返回 Hono Response |
+| `server/repositories/` | SQL 与行映射                               | 业务规则、ffmpeg、HTTP             |
+| `server/*.ts`        | 单一基础设施能力                              | 互相塞业务                         |
+| `packages/contract`  | 契约与校验                                    | Node/Bun/React import              |
+| `packages/ffmpeg`    | 纯计算：能力映射、argv 编译、probe 解析、进度 | 文件系统、进程、时钟               |
+| `web/lib/`           | API 客户端、hooks、纯逻辑                     | JSX 组件                           |
+| `web/components/ui/` | shadcn 原语                                   | 业务逻辑                           |
+| `web/components/layout.tsx` | 跨页面布局原语                         | 业务状态、请求                     |
+
+### 5.3 文件职责
+
+**`server/routes/`（一域一文件）**
+
+`tasks` 列表与详情、`trial`、`render`、`review`（confirm/reject）、`cancel`、`events`（SSE）、`probe`、`doctor`、`presets`、`settings`、`fs`（目录浏览）、`media`（源/产物/缩略图）、`log`、`tmp`（清理）、`raw`、`verify`。
+
+**`server/services/`（一域一文件）**
+
+- 任务：`trial`、`render`、`tasks`、`cancel`、`recovery`、`task-events`、`params`。
+- 媒体：`probe`、`metrics`、`thumbnail`、`media-file`。
+- 能力与配置：`doctor`、`settings`、`presets`。
+- 诊断与文件：`log`（读/尾部）、`log-sink`（写/截断）、`fs`、`raw`、`tmp`、`verify`。
+
+**`packages/contract/src/`（一域一文件）**
+
+`params`、`tasks`、`trial`、`render`、`verify`、`wait`、`presets`、`settings`、`doctor`、`raw`、`media`、`command`、`config`、`info`、`schema`、`envelope`、`error`、`constants`；`index.ts` 统一导出。
+
+**`packages/ffmpeg/src/`**
+
+`capabilities`（编码器目录与映射）、`compiler`（Plan→argv）、`probe`（ffprobe→facts）、`progress`（key=value 解析）、`index`（导出）。
+
+**`apps/web/src/`**
+
+- `App.tsx`：页面壳、路由分发、全局请求状态。
+- `components/*.tsx`：队列、任务详情、新建、比较、设置、预设、导入等场景组件。
+- `components/ui/*`：shadcn 原子组件，不含业务。
+- `components/layout.tsx`：跨页面的布局原语。
+- `lib/*`：`api`（请求）、`useTaskStream`/`useMediaProbe`/`useRoute`（hooks）、`paramsDraft`/`taskOrder`/`taskPage`/`taskPhase`/`taskLog`/`compare`/`theme`/`recentSources`（纯逻辑）。
+
+### 5.4 依赖方向
 
 ```text
-web ──> contract
-ffbeacon ──> contract + ffmpeg
-ffmpeg ──> contract
-contract ──> 无
+web ──────────> contract
+ffbeacon ─────> contract + ffmpeg
+ffmpeg ───────> （无运行时依赖；结构性类型按需重复定义）
+contract ─────> （仅 zod）
 ```
 
-- `contract` 不 import Node/Bun/React，保证 CLI、服务、前端都能用。
-- `ffmpeg` 保持纯函数，compiler/parser 可以单测，不需要起进程。
-- 只有 `apps/ffbeacon` 写 SQLite、spawn ffmpeg。
-- `web` 不 import 服务端代码，只通过 REST/SSE。
-- 不做 DDD 分层，不做万能壳；按数据流与职责拆，不按文件数拆。
-
-### 4.3 数据流
-
-**写入路径**
+服务内部：
 
 ```text
-Web / CLI
-  -> Hono route
-  -> service（唯一业务判断）
-  -> repo 事务：分配 seq + 写行
-  -> SSE event
-  -> Web cache 更新
+app.ts ─> routes/ ─> services/ ─> repositories/ ─> db.ts
+                          └────> runner/ / process.ts / ffmpeg-path.ts / ffprobe-run.ts / fs-json.ts
 ```
 
-**执行路径**
+### 5.5 新文件落位规则
 
-```text
-queued
-  -> runner 取任务
-  -> Bun.spawn(ffmpeg, argv)
-  -> -progress pipe:1 解析
-  -> repo 更新 progress/seq
-  -> SSE
-  -> 终态 CAS
-  -> metrics（trial）
-  -> 清理 / 保留
-```
+- 新端点 = contract schema + `routes/x.ts` + `services/x.ts`（需要持久化再加 `repositories/x.ts`）+ 测试；不准直接写进 `app.ts`。
+- 新业务规则只进 `services/`；route 里出现 `if` 业务分支即为越界。
+- 新 ffmpeg 参数映射只进 `packages/ffmpeg`；不得在 service 里拼 argv。
+- 新 UI 状态进 `lib/` 的 hook 或纯函数；不引入全局 store。
+- 新基础设施文件放 `server/*.ts`，只做一件事；需要协调两块业务时应下沉为 service。
+- 测试放在各包的 `test/`，文件名与被测模块对应。
 
-**其他路径**
+### 5.6 结构说明
 
-- `probe`：路径 → ffprobe → 写 `media`，不建任务。
-- `doctor`：静态矩阵 + ffmpeg 能力测试 → 能力缓存，不建任务。
-- `raw`：CLI → `/api/raw` → ffmpeg/ffprobe → 写 raw 日志，不建任务、不写 DB。
-- 读路径：Web/CLI → service → repo → `TaskSummary` / `TaskDetail`。
+| 项                               | 处理                                                         |
+| -------------------------------- | ------------------------------------------------------------ |
+| `apps/ffbeacon/embed/`           | 构建产物（复制自 `apps/web/dist`），不入库，构建脚本生成      |
+| `packages/ffmpeg` 类型重复       | 保留；故意重复 contract 的结构类型，保持零依赖，由 app 校验后调用 |
+| `services/log.ts` / `log-sink.ts` | 保留；读与写分工，职责见 §5.3                                |
+| `lib/` 内的 `use*` hooks         | 保留；新增 hook 仍放 `lib/`，不引入第二套 hooks 目录          |
 
-### 4.4 前端资源嵌入
+除上表外没有命名例外：同名不同义的模块一律改名，不用“计划内例外”解释。
 
-- Vite 构建到 `apps/web/dist`，构建脚本复制为 `apps/ffbeacon/web`。
-- `bun build --compile --asset ./web` 把目录嵌入二进制；运行时 `Bun.file(import.meta.dir + "/web/index.html")` 可读。已实测。
-- 无扩展名的未知路径回退 `index.html`；带扩展名的未知资源返回 404；`web/assets/*` 直接按路径返回并长期缓存。所有 HTML 响应（含 `/index.html` 与别名）统一下发会话 cookie 与 `no-store`。
-- `guide` 的机制文档同样作为嵌入资源，不依赖外部文件。
+## 6. 关键决策与理由
 
-## 5. 任务模型
-
-两种 `kind`：`trial`（试编码，临时产物）、`render`（交付，需确认）。`probe` 不是任务，同步执行后只写 `media`；`raw` 也不是任务。
-
-七个状态：`draft / rejected / queued / running / done / failed / canceled`。
-
-一条安全分界：**临时产物免确认，交付产物必确认**。完整字段、状态迁移与命令见 [interface.md](interface.md) §2–§5。
-
-- `group_id` 把同一源、同一轮比较的 trial 与最终 render 关联起来；任务之间不建父子层级。
-- `presets` 是独立表；任务保存 `preset_id`、`preset_name` 与展开后的参数，预设之后修改不影响已创建任务。
-- `render` 草稿在创建时固定 `params_hash` 与 `params_contract`；确认必须回传同一个值，且只消费一次。
-- `render --from-trial` 复制 trial 的媒体、参数和 group，记录 `derived_from_task_id`；这是"人选完 trial 再交付"的正常路径。
-- `wait` 遇到 `draft` 立即返回 `pending_review:true`、`next_action:"confirm"`，不把人工审查当作超时。
-
-## 6. 执行层规则
-
-| 主题       | 规则                                                                                                                                                                                                                                    |
-| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 命令构造   | 纯函数 `Plan → argv[]`；转义串只用于展示                                                                                                                                                                                                |
-| 探测闸门   | trial/render 必须落到 `media_id`；只给源路径时服务端同步 probe；无事实不编译                                                                                                                                                            |
-| 深度查看   | `inspect` 只读；默认 `streams/format/hdr`，`chapters` 按需；不写 `media`、不建任务；ffprobe 缺失字段写 `null`，不猜                                                                                                                     |
-| 拒绝       | `output == input`、已存在且无 `--overwrite`、容器×编码器不兼容，编译期拒绝                                                                                                                                                              |
-| 尺寸与旋转 | 按显示几何缩放；奇数宽高/非方形像素按 `trunc(iw*sar/2)*2` 修正并记 warning；默认不放大                                                                                                                                                  |
-| HDR        | V1 不 tonemap；检测到 PQ/HLG/BT.2020 直接返回 `hdr_unsupported`，不静默发灰                                                                                                                                                             |
-| VFR        | `r_frame_rate` 与 `avg_frame_rate` 差异大时告警；未指定 fps 时按平均帧率转 CFR                                                                                                                                                          |
-| 像素格式   | 默认 `yuv420p`；10-bit 需显式 `pixel_format`，否则给 `bit_depth_reduced` warning                                                                                                                                                        |
-| 音轨与字幕 | 默认第一条音频、丢弃字幕并 warning；`audio.mode` 与 `subtitles` 显式控制                                                                                                                                                                |
-| 分辨率     | `720p/1080p/1440p/2160p` 是短边语义；竖屏 1080p 不会变成 1920 高                                                                                                                                                                        |
-| 裁剪       | 毫秒；`-ss` 在 `-i` 前并启用精确 seek；`end_ms` 不得超过源时长                                                                                                                                                                          |
-| 进度       | 只读 `-progress pipe:1` 键值流；负值、`N/A`、>100% 忽略                                                                                                                                                                                 |
-| 取消       | 状态先 CAS 到 `canceled`，再立即强杀进程树：POSIX 进程组 SIGTERM → 5s → SIGKILL；Windows `taskkill /T /F`，失败回退 `proc.kill()`；ffmpeg 不读 stdin（`-nostdin`，stdin 忽略）。15s 未退出补 SIGKILL，再 10s 仍未退出则释放槽位并记诊断 |
-| 清理       | 取消/失败删除半成品；启动与每个 trial 成功后扫 `data/tmp`；trial 产物按 group 保留最近一次 `done`，其余 `done` 保留 24 h，被 render 草稿引用时 pin 到草稿终态；孤儿文件与半成品直接删除；手动清理 `POST /api/tmp/cleanup` 可在磁盘告急时放弃宽限（保留 pin 与运行中输出） |
-| 失败       | 统一 `{code,message,hint,details}`；保留原始 stderr 尾部；错误不回显调用方输入                                                                                                                                                          |
-| 校验       | trial 记录体积/码率/SSIM/PSNR；reference = 源解码 + 与 trial 相同的 scale/fps/pix_fmt，不编码；只比较同输出几何                                                                                                                         |
-| 持久化     | metrics 连同 reference 指纹与 ffmpeg build 落库；跨分辨率不给 SSIM 结论，改用体积/码率 + 人工判断                                                                                                                                       |
-| 去重       | 只认全量 `fingerprint_sha256 + params_hash + params_contract + ffmpeg_build + capability_digest`；哈希失败或不确定时 fail-open，不复用                                                                                                  |
-| 能力       | 硬件编码器以单帧试编验证并缓存；`doctor` 给 quality option/range、speed map、容器兼容；`show.compiled` 显示实际映射                                                                                                                     |
-| 限制       | 临时磁盘默认 5 GiB 或可用空间 10%；上限计入现有占用、排队 trial 的源大小预留与本次内容，超限时新 trial 返回 `disk_full`；trial 15 min、render 2 h 墙钟，超时失败并清理                                                                     |
-| 一致性     | 终态 CAS；全局 `seq`；启动把残留 `running` 置 `failed`（`error_code=interrupted`）并清理半成品                                                                                                                                          |
-| 队列       | render 与 trial 两条独立队列；render 不被两个长 trial 长时间占满                                                                                                                                                                        |
-| 文件服务   | 只服务已知 `media.path`/`output_path`；支持 Range；缩略图用 ffmpeg 抽帧并缓存；不接受任意路径                                                                                                                                           |
-| 配置       | `config.json` 是唯一持久配置；界面写入立即生效，手改后重启；CLI 只读                                                                                                                                                                    |
-| 可穿透     | 每个任务落库 `argv` 与 `compile_meta`；界面可复制命令，`raw --from-task` 可绕开工具复现                                                                                                                                                 |
+| 决策     | 选择                                        | 理由                                                          |
+| -------- | ------------------------------------------- | ------------------------------------------------------------- |
+| 运行时   | Bun 单二进制                                | 无需用户安装 Node；内置 SQLite/spawn/serve；115 MB 可接受     |
+| 机器接口 | JSON CLI 优先，MCP 后置                     | 能执行 shell 的客户端是 MCP 客户端的超集；调试与契约成本更低  |
+| 数据模型 | 单 `tasks` 表，两 kind，七状态              | 折叠 Plan/Experiment/Job 四层；AI 与人看同一行                |
+| 业务实现 | 三个适配器共用 service                      | 一致性靠“只有一个实现”，不靠两端对齐                          |
+| 存储     | `bun:sqlite` + WAL + 手写 SQL               | 四张表、单进程；ORM 只增加层数                                |
+| ffmpeg   | 外置 BYO                                    | 规避 GPL/专利分发链条；复用用户已有硬件构建                   |
+| 内核 AI  | 零 LLM 代码                                 | 模型判断在外部 agent；事实与执行在内核                        |
+| 确认闸门 | 只有 UI 会话能确认/拒绝                     | 人机同源，但“交付必须人确认”；Bearer 不能代替人               |
+| HDR      | 默认自动 tonemap，`none` 需显式             | 手机 HDR 源是主力场景；拒绝等于挡住主用例                     |
+| 指标     | 默认体积/码率 + 缩略图；`--metrics` 才 SSIM | reference 需再解码一遍源；默认常开会与编码争 CPU              |
+| 重试     | 不自动重试；重启置 `interrupted`            | 重启不是任务故障；显式重建比隐式重跑更可解释                  |
+| 临时产物 | 24h + 手动清理 + pin 被草稿引用的产物       | 规则越少越不容易误删；pin 保证从 trial 派生 render 时文件还在 |
+| 输出事实 | 产物写入 `media` 并挂到任务                 | verify 与审计需要；能发现两个任务写同一输出                   |
+| 崩溃恢复 | 落库子进程 pid，启动时收割孤儿              | 父进程被强杀时 ffmpeg 可能存活；不收割会与后续任务双写同一输出 |
+| 资源上限 | 临时空间与单任务墙钟（值见 spec §2）        | 防止一个 4K 长片拖垮整机                                      |
+| 日志     | 每任务合并日志，前 4 MiB + 后 128 KiB       | 完整 stderr 不灌进 AI 上下文；磁盘可控                        |
+| 队列     | trial 与 render 两条独立队列                | render 不被两个长 trial 长时间占满                            |
+| 能力探测 | 单帧试编 + TTL 缓存                         | `-encoders` 列表不等于可用；驱动/硬件差异只能实测             |
+| 端口     | 隐式回退，显式冲突报错                      | 双击即用优先；自动化需要确定性                                |
+| 文档     | 5 个文件、单一权威源                        | 旧文档多源重复已导致矛盾；历史交给 git                        |
 
 ## 7. 界面
 
-承担六件事：
+界面服务于一条主循环：**AI 调参 → 用户确认与反馈 → 控制台检查**。不按功能清单堆页面。
 
-1. **观察**：队列、进度、日志、指标、错误。
-2. **审查**：草稿的确认 / 拒绝（必填原因）/ 取消。
-3. **查看**：参数、argv、日志、指标、输出目录、源与 trial 产物预览；额外的“技术信息”面板按轨道/容器/HDR/章节分组，可复制 JSON。
-4. **手动创建**：AI 不在时的等效入口，含 3 个种子预设；文件选择器、输出目录选择、路径输入。
-5. **比较**：同一 group 的 trial 列表（体积、SSIM、状态，详情含 PSNR），点行切换到该任务；可从 trial 详情"用它创建交付"。
-6. **设置与预设**：ffmpeg 路径、并发、默认输出目录、临时空间上限；预设创建/修改/删除。
+| 场景      | 承担的事                                                                             |
+| --------- | ------------------------------------------------------------------------------------ |
+| 队列      | 观察进度、阶段、速度、日志尾部、错误；取消；批量清理                                 |
+| 历史      | 已结束任务按时间浏览、筛选、回到详情；History API 路由，不用 hash                    |
+| 新建      | 选源（服务端浏览或粘贴路径）、参数编辑、预设、候选、试编码；右栏给源事实与提示       |
+| 审查      | 草稿详情顶部是交付确认区：源、输出、覆盖、参数哈希、argv、来源 trial；拒绝必须写原因 |
+| 比较      | 同组 trial 的体积、码率、可选 SSIM，点行切换；从 trial 直接建交付                    |
+| 设置/预设 | ffmpeg 路径、并发、默认输出目录、临时空间上限；预设增删改                            |
 
-界面没有第二套状态机，也没有 AI 专属页面。
+行为约束：
 
-**文件选择**：浏览器不能把拖入文件的绝对路径交给服务端，所以必须提供服务端只读文件浏览接口。用户可以在界面里选源文件、选输出目录，也可以粘贴路径。V1 不做浏览器大文件上传，拖入不作为路径来源。
+- 文件选择必须走服务端只读浏览或路径输入；拖入只作为提示，不作为路径来源。
+- mp4/webm 用 `<video>` 预览；mkv 至少给缩略图与“打开文件/目录”。
+- 首屏只读公开 `info`；401 时自动刷新一次会话。
+- 大量源文件用密集表格：表头吸顶、行高紧凑、探测状态就地显示。
+- 浅色为默认，深色是持久化可选项；暖中性色，不用高饱和强调色。
+- 文案用直接动作词（“试编码”“交付”“取消”），不用系统术语。
+- 界面没有第二套状态机，也没有 AI 专属页面。
 
-**预览**：mp4/webm 用 `<video>` 直接播放；mkv 等浏览器不支持的容器至少给缩略图和"打开文件/目录"。只有数字没有人愿意点确认。
-
-**审查**：草稿的任务详情抽屉顶部是"交付确认"区：源、输出路径（可改）、覆盖开关、参数哈希与契约、编译后的 argv，同时列出进入交付的来源 trial。来源 trial 的画质指标在 trial 自己的详情里查看。拒绝必须写原因。
-
-**空态与首次使用**：ffmpeg 缺失横幅（提供官网或配置的下载入口，不代下载）、种子预设、空队列引导、AI 接入说明；不让用户先读文档。
-
-## 8. 技术栈
-
-| 层            | 选择                                                                               |
-| ------------- | ---------------------------------------------------------------------------------- |
-| 运行时        | Bun 1.4.4，`bun build --compile` 单文件；`--asset` 嵌入前端与 guide                |
-| HTTP / SSE    | Hono 4.13.19，运行在 `Bun.serve` 上；`hono/streaming` 写 SSE                       |
-| 契约 / 校验   | Zod 4.6.7；`z.toJSONSchema()` 生成 `schema`；REST/CLI/表单共用                     |
-| 存储          | `bun:sqlite`（WAL）；手写 SQL + 领域 repo，不引入 ORM                              |
-| CLI           | commander 15.1.0 + `CommandSpec`；同一份定义生成解析、help、schema                 |
-| 前端          | React 19.3.1 + Vite 8.3.8 + TypeScript 7.0.2 + Tailwind 4.3.5 + 官方 shadcn 4.23.0 |
-| 前端数据      | TanStack Query 5.108；SSE 直接更新 query cache，不引入全局 store                   |
-| 表单          | react-hook-form 7.92 + `@hookform/resolvers` 7.0.7                                 |
-| 路由          | wouter 3.13（3 个页面足够）                                                        |
-| 工具          | canonicalize 5.1（RFC 8785）、nanoid 6.0.2、open 11.0.4                            |
-| Lint / format | Biome 2.6.8                                                                        |
-| 测试          | `bun test`（server/core）+ Vitest 5.1.1（web DOM）                                 |
-| 桌面（后置）  | Tauri v2 + WebView2                                                                |
-
-版本是 2026-11-19 的最新稳定面。Vite 8 / TypeScript 7 / Tailwind 4 是新大版本，编码前先做 0.5 天兼容性 spike；只有撞到硬墙才回退并写明证据。
-
-不引入 ORM、全局状态库、图表库、表格库、日志框架、`fluent-ffmpeg`、`execa`/`zx` 或 `tree-kill`。这些在 4 张表、单进程、本地工具的场景里只会增加层数。
-
-## 9. 里程碑
-
-| 顺序 | 内容                                                                               | 估时  |
-| ---- | ---------------------------------------------------------------------------------- | ----- |
-| 0    | Spike：Windows 进程树终止、Vite 8 + shadcn + TS 7 构建、嵌入资源                   | 0.5 d |
-| 1    | 骨架：contract + CommandSpec + Hono + SQLite + 全局 seq/CAS + info/schema/guide    | 0.7 d |
-| 2    | Runner：spawn / progress / SSE / 取消（含 Windows 树终止）/ 清理 / 上限 / 两条队列 | 1.5 d |
-| 3    | probe + fs + doctor + presets（含种子）+ encoder matrix + inspect 深度信息         | 1.2 d |
-| 4    | Web UI：队列、审查、详情、设置、文件选择、预览/缩略图、trial 比较、技术信息面板    | 2.3 d |
-| 5    | CLI：命令注册表 + schema + wait + raw                                              | 1.2 d |
-| 6    | trial 指标与去重、SSIM 基准、确认绑定、from-trial                                  | 1.5 d |
-| 7    | 鉴权、Origin 校验、REST/SSE 收口、UI 会话                                          | 0.8 d |
-| 8    | 打包、图标、Windows 选项、收尾                                                     | 0.5 d |
-
-约 10.2 人日，按 10.5 天排期。主要成本在文件选择器、预览/缩略图、trial 到 render、端口回退与服务生命周期。若把 Tauri 托盘提前，再加 2–3 天。
-
-## 10. 产品验收
+## 8. 产品验收
 
 1. 干净机器：放入 `bin/ffmpeg.exe`，双击 exe，浏览器打开，`doctor` 显示路径与版本。
-2. 通过文件选择器或路径输入选源，事实字段可见；不需要普通人手输路径。
-3. AI 用 `probe → trial ×3 → render` 完成一轮，无需读文档。
-4. 界面能看 trial 缩略图与预览，选一个 trial 建交付草稿，确认后出片。
-5. 取消后 2 秒内状态一致，无僵尸进程与半成品。
-6. 拒绝草稿并写原因，AI 下一次查询能读到。
-7. 失败返回 code + hint，完整日志不整包灌入上下文。
-8. 源文件永不被写；已存在的输出在未确认覆盖时不被替换。
-9. 二次启动只打开浏览器；默认端口被占用时自动改用随机端口；显式端口冲突有明确错误。
-10. 所有 trial/render 都能看到来源 `media_id`；跨分辨率比较不产出 SSIM 结论。
-11. Windows 上取消任务后，进程列表无 ffmpeg 子进程。
-12. 手工改坏 `config.json` 后重启，服务仍以默认值启动，界面与 `info` 能看到配置告警。
-13. 浏览器会话 cookie 可用；跨源页面调用被 403；Bearer 调 confirm 被拒绝。
-14. `render --from-trial` 保留原 `params_hash` 与 `group_id`，并记录 `derived_from_task_id`。
-15. HDR / VFR / rotation / 奇数尺寸都有可见 warning 或明确错误，不静默产出坏画面。
-16. mp4/webm trial 可直接播放；mkv 至少能看缩略图并打开文件/目录。
-17. `status` 用 `next_seq` 分页不漏行；同一草稿确认两次返回 `state_conflict`。
-18. `--preset` 与展开后的 `--params` 生成相同 `params_hash`；`--params-file` 与内联 JSON 也一致。
-19. `raw --from-task --dry-run` 的 argv 与 `show.argv` 一致；`raw` 非零退出仍返回 `ok:true` 与 `exit_code`。
-20. 仓库与 workspace 只包含 FFBeacon；不混入其他项目。
-21. `inspect` 默认返回 `streams/format/hdr`；`--section all` 才含 `chapters`；不写 `media`、不建任务；未知 section 与不存在的 media 有明确错误；技术信息可复制 JSON。
-22. V1 不依赖 MediaInfo；ffprobe 缺失的字段返回 `null`，需要时用 `raw --tool ffprobe` 兜底。
+2. 文件选择器或路径输入选源，事实字段可见；大目录探测保持可交互。
+3. AI 只靠 `info` + `schema` 能完成 probe → suggest → trial → render，无需读文档。
+4. HDR 手机视频默认得到正常 SDR 画面；tonemap 滤镜缺失时有明确错误与 hint。
+5. `target_size_mb` 产物体积在目标范围内（两遍码控，容差见 spec）。
+6. 界面能看 trial 缩略图与预览，选一个 trial 建交付草稿，确认后出片。
+7. 取消后 2 秒内状态一致，无僵尸进程与半成品。
+8. 拒绝草稿并写原因，AI 下一次查询能读到。
+9. 失败返回 code + hint，完整日志不整包灌入上下文。
+10. 源文件永不被写；已存在的输出在未确认覆盖时不被替换。
+11. 二次启动只打开浏览器；默认端口被占用时自动改用随机端口；显式端口冲突有明确错误。
+12. 所有 trial/render 都能看到来源 `media_id`；跨分辨率不产出 SSIM 结论。
+13. Windows 上取消任务后，进程列表无 ffmpeg 子进程。
+14. 手工改坏 `config.json` 后重启，服务仍以默认值启动，`info.config.warnings` 可读。
+15. 浏览器会话 cookie 可用；跨源页面调用被 403；Bearer 调 confirm 被拒绝。
+16. `render --from-trial` 保留原 group，按当前契约重算哈希，并记录 `derived_params_hash`。
+17. HDR / VFR / rotation / 奇数尺寸都有可见 warning 或明确错误，不静默产出坏画面。
+18. mp4/webm trial 可直接播放；mkv 至少能看缩略图并打开文件/目录。
+19. `status --since` 增量不漏行；同一草稿确认两次返回 `state_conflict`。
+20. `--preset` 与展开后的 `--params` 生成相同 `params_hash`；`--params-file` 与内联 JSON 也一致。
+21. `raw --from-task --dry-run` 的 argv 与 `show.argv` 一致；`raw` 非零退出仍返回 `ok:true` 与 `exit_code`。
+22. 产物事实落库；`verify` 优先使用已记录事实，缺失时才重新探测。
+23. 强杀服务后重启：孤儿 ffmpeg 被收割，任务置 `failed(interrupted)`，同一输出不会被两个进程写。
+24. 文档只有 5 个文件，任何字段/状态/端点只有一个定义处。
 
-## 11. 相关文档
+## 9. 非目标
 
-- 接口与状态：[interface.md](interface.md)
-- FFmpeg 机制：[knowledge/ffmpeg-model.md](knowledge/ffmpeg-model.md)
-- 编码器矩阵：[knowledge/encoder-matrix.md](knowledge/encoder-matrix.md)
-- 资料入口：[knowledge/sources.md](knowledge/sources.md)
+- 多用户、账号、远程部署、集群。
+- 任意 filtergraph、多输入、插件系统。
+- 自动确认、AI 直接交付、预算三件套。
+- 全量媒体库管理、watchfolder、编码器历史账本。
+- 不做桌面壳；界面由系统浏览器打开。

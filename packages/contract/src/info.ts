@@ -34,6 +34,8 @@ export type ServerInfo = z.infer<typeof serverInfoSchema>;
  */
 export const publicInfoSchema = z.object({
   version: z.string().min(1),
+  /** Git commit of the running build; null for packaged builds without one. */
+  commit: z.string().nullable().default(null),
   schema: z.literal(ENVELOPE_SCHEMA_VERSION),
   params_contract: z.number().int(),
   server: serverInfoSchema,
@@ -55,6 +57,8 @@ export type PublicInfoData = z.infer<typeof publicInfoSchema>;
  */
 export const infoDataSchema = z.object({
   version: z.string().min(1),
+  /** Git commit of the running build; null for packaged builds without one. */
+  commit: z.string().nullable().default(null),
   schema: z.literal(ENVELOPE_SCHEMA_VERSION),
   params_contract: z.number().int(),
   seq: z.number().int().nonnegative(),

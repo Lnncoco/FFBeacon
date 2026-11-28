@@ -12,6 +12,7 @@ import {
 import open from 'open';
 import { isJsonOutput, logError, logInfo, writeJsonEnvelope } from '../output';
 import { createApp, type ServerContext } from './app';
+import { BUILD_COMMIT, currentBuild } from './build';
 import { loadConfig } from './config';
 import { openDatabase, readMeta } from './db';
 import { AppError } from './errors';
@@ -152,6 +153,7 @@ export async function runServe(options: ServeOptions): Promise<number> {
     const webRoot = resolveWebRoot(import.meta.dir);
     const ctx: ServerContext = {
       version: APP_VERSION,
+      commit: BUILD_COMMIT,
       bootId,
       startedAt,
       pid: process.pid,
@@ -166,6 +168,7 @@ export async function runServe(options: ServeOptions): Promise<number> {
       events,
       execution: config.execution,
       documents: config.documents,
+      outputDir: config.output.default_dir,
     };
     // A `running` row from a previous process is dead by definition; the temp
     // files it left behind are not trustworthy either (interface.md §4.3).
@@ -217,6 +220,7 @@ export async function runServe(options: ServeOptions): Promise<number> {
       ffmpeg,
       execution: config.execution,
       events,
+      build: currentBuild(bootId),
     });
     ctx.runner = runner;
     runner.start();

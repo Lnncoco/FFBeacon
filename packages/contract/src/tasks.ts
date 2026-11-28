@@ -55,6 +55,17 @@ export function nextActionForTaskStatus(status: TaskStatus): TaskNextAction | nu
   }
 }
 
+/**
+ * Build identity attached to a task. `version` + `commit` identify the binary,
+ * `boot_id` the process; all three are diagnostic evidence, never credentials.
+ */
+export const taskBuildSchema = z.strictObject({
+  version: z.string().min(1),
+  commit: z.string().nullable(),
+  boot_id: z.string().nullable(),
+});
+export type TaskBuild = z.infer<typeof taskBuildSchema>;
+
 export interface TaskDerivedState {
   terminal: boolean;
   next_action: TaskNextAction | null;
@@ -78,6 +89,8 @@ export const taskSummarySchema = z
     seq: z.number().int().nonnegative(),
     kind: taskKindSchema,
     status: taskStatusSchema,
+    /** 1 on the first run; a boot retry increments it (max policy is server-side). */
+    attempt: z.number().int().min(1),
     terminal: z.boolean(),
     next_action: taskNextActionSchema.nullable(),
     group_id: z.string().nullable(),
@@ -167,6 +180,11 @@ export const taskDetailSchema = z.strictObject({
   params: z.record(z.string(), z.unknown()).nullable(),
   params_hash: z.string().nullable(),
   params_contract: z.number().int().nullable(),
+  /** The build that compiled the plan, and the build that last ran it. */
+  build: z.strictObject({
+    created: taskBuildSchema.nullable(),
+    runner: taskBuildSchema.nullable(),
+  }),
   compiled: taskCompiledSchema.nullable(),
   argv: z.array(z.string()),
   metrics: taskMetricsSchema.nullable(),

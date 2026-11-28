@@ -163,13 +163,11 @@ describe('params validation matrix', () => {
     ).toMatchObject({ ok: true });
   });
 
-  test('hardware acceleration is rejected with a doctor hint', () => {
-    const result = expandParams({ video: { hwaccel: 'nvenc' } });
-    expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.fields).toEqual([{ field: 'video.hwaccel', reason: 'hardware_not_available' }]);
-      expect(result.hint).toContain('doctor');
-    }
+  test('hardware acceleration survives expansion; the compiler gates it', () => {
+    expect(expandParams({ video: { hwaccel: 'nvenc' } })).toMatchObject({
+      ok: true,
+      params: { video: { hwaccel: 'nvenc' } },
+    });
     expect(expandParams({ video: { hwaccel: 'none' } })).toMatchObject({ ok: true });
   });
 
@@ -225,7 +223,6 @@ describe('params validation matrix', () => {
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.fields.map((field) => field.field)).toEqual([
-        'video.hwaccel',
         'video.quality',
         'subtitles',
         'trim.end_ms',

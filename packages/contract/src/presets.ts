@@ -29,6 +29,34 @@ export const presetListDataSchema = z.strictObject({
 });
 export type PresetListData = z.infer<typeof presetListDataSchema>;
 
+const presetNameSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(64)
+  .regex(/^[^\r\n]+$/, 'one line');
+
+/** `POST /api/presets` — cookie-only; the service expands the params to validate. */
+export const presetCreateSchema = z.strictObject({
+  name: presetNameSchema,
+  description: z.string().trim().max(200).default(''),
+  params: paramsInputSchema,
+});
+export type PresetCreate = z.infer<typeof presetCreateSchema>;
+
+/** `PATCH /api/presets/:id` — cookie-only; built-in rows are read-only. */
+export const presetUpdateSchema = z.strictObject({
+  name: presetNameSchema.optional(),
+  description: z.string().trim().max(200).optional(),
+  params: paramsInputSchema.optional(),
+});
+export type PresetUpdate = z.infer<typeof presetUpdateSchema>;
+
+export const presetDeleteDataSchema = z.strictObject({
+  deleted: z.string().min(1),
+});
+export type PresetDeleteData = z.infer<typeof presetDeleteDataSchema>;
+
 export const BUILTIN_PRESETS: readonly BuiltinPreset[] = [
   {
     id: 'p_web-1080p',

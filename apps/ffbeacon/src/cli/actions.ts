@@ -1,11 +1,17 @@
 import { readFileSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
 import {
+  API_DOCTOR_PATH,
   API_INFO_PATH,
   API_PRESETS_PATH,
+  API_RAW_PATH,
+  API_SETTINGS_PATH,
   buildSchemaData,
   type CancelData,
   cancelDataSchema,
+  type DoctorData,
+  doctorDataSchema,
   type ErrorInfo,
   genericEnvelopeSchema,
   type InfoData,
@@ -15,8 +21,13 @@ import {
   type ProbeData,
   presetListDataSchema,
   probeDataSchema,
+  type RawData,
   type RenderResponse,
+  rawDataSchema,
   renderResponseSchema,
+  type SettingsView,
+  settingsViewSchema,
+  type TaskBuild,
   type TaskDetail,
   type TaskListData,
   type TaskSummary,
@@ -25,6 +36,9 @@ import {
   taskListDataSchema,
   taskLogDataSchema,
   trialResponseSchema,
+  type VerifyData,
+  verifyDataSchema,
+  type WaitData,
   type Warning,
 } from '@ffbeacon/contract';
 import {
@@ -37,9 +51,11 @@ import {
   writeLine,
 } from '../output';
 import { AppError } from '../server/errors';
+import { dataPaths, resolveDataDir, resolveExecutableDir } from '../server/paths';
 import { runServe } from '../server/serve';
 import { resolveServer, type ServerLocation, type ServerResolution } from './client';
 import { callServer } from './http';
+import { waitForTasks } from './wait';
 
 export interface CommandInvocation {
   options: Record<string, unknown>;
@@ -143,6 +159,29 @@ export async function infoAction(input: CommandInvocation): Promise<number> {
   return 0;
 }
 
+/** `doctor [--refresh]` — verified encoder/filter capabilities for this ffmpeg. */
+export async function doctorAction(input: CommandInvocation): Promise<number> {
+  const refresh = input.options.refresh === true;
+  const path = refresh ? `${API_DOCTOR_PATH}?refresh=1` : API_DOCTOR_PATH;
+  const result = await callServer(path, {}, 300_000);
+  const parsed = doctorDataSchema.safeParse(result.data);
+  if (!parsed.success) {
+    throw new AppError(
+      'unknown',
+      'The service returned doctor data that does not match the contract.',
+      'Check that the CLI and service come from the same build.',
+      {},
+    );
+  }
+
+  if (isJsonOutput(input.json)) {
+    writeJsonEnvelope(parsed.data, result.warnings);
+  } else {
+    printDoctor(parsed.data);
+  }
+  return 0;
+}
+
 export function schemaAction(input: CommandInvocation): number {
   const command = typeof input.options.command === 'string' ? input.options.command : undefined;
   const data = buildSchemaData(command);
@@ -172,6 +211,53 @@ export function fail(error: ErrorInfo, json: boolean): number {
     }
   }
   return exitCodeForError(error.code);
+}
+
+/** `config [path|get]` — where config.json lives, or the safe settings view. */
+export async function configAction(input: CommandInvocation): Promise<number> {
+  const action = text(input.args[0]) ?? 'get';
+  if (action === 'path') {
+    writeLine(localConfigPath());
+    return 0;
+  }
+
+  const result = await callServer(API_SETTINGS_PATH);
+  const parsed = settingsViewSchema.safeParse(result.data);
+  if (!parsed.success) {
+    throw new AppError(
+      'unknown',
+      'The service returned settings that do not match the contract.',
+      'Check that the CLI and service come from the same build.',
+      {},
+    );
+  }
+
+  if (isJsonOutput(input.json)) {
+    writeJsonEnvelope(parsed.data, result.warnings);
+  } else {
+    printSettingsTable(parsed.data);
+    for (const warning of result.warnings) {
+      logError(`warning: ${warning.message}`);
+    }
+    for (const warning of parsed.data.warnings) {
+      logError(`config warning: ${warning.message}`);
+    }
+  }
+  return 0;
+}
+
+/** Same data-dir resolution as `serve`; `path` works without a running service. */
+function localConfigPath(): string {
+  const appModuleDir = join(import.meta.dir, '..', '..');
+  const execDir = resolveExecutableDir(process.execPath, appModuleDir);
+  const dataDir = resolveDataDir({
+    portable: false,
+    platform: process.platform,
+    env: process.env,
+    home: homedir(),
+    execDir,
+  });
+  return dataPaths(dataDir).configFile;
 }
 
 /** `probe <path> [--refresh]` — media facts, never a task. */
@@ -560,6 +646,186 @@ export async function logAction(input: CommandInvocation): Promise<number> {
   return 0;
 }
 
+/** `wait <id>... [--timeout] [--interval]` — poll until terminal, draft or timeout. */
+export async function waitAction(input: CommandInvocation): Promise<number> {
+  const ids = [
+    ...new Set(
+      input.args
+        .flatMap((value) => (Array.isArray(value) ? value : [value]))
+        .map((value) => (typeof value === 'string' ? value.trim() : ''))
+        .filter((value) => value !== ''),
+    ),
+  ];
+  if (ids.length === 0) {
+    throw new AppError(
+      'parameter_invalid',
+      'At least one task id is required.',
+      'Run `ffbeacon status` to list task ids, then `ffbeacon wait <id>`.',
+      { fields: [{ field: 'id', reason: 'required' }] },
+    );
+  }
+  const timeoutSeconds = integerOption(input.options.timeout, 300, 0);
+  const intervalSeconds = integerOption(input.options.interval, 1, 1);
+
+  const data = await waitForTasks(
+    ids,
+    { timeoutMs: timeoutSeconds * 1000, intervalMs: intervalSeconds * 1000 },
+    { fetchTask: fetchTaskSummary },
+  );
+
+  if (isJsonOutput(input.json)) {
+    writeJsonEnvelope(data);
+  } else {
+    printWait(data);
+  }
+  return data.timed_out ? 4 : 0;
+}
+
+/** `verify <id>` — read-only output checks; exit 1 when a check fails. */
+export async function verifyAction(input: CommandInvocation): Promise<number> {
+  const rawId = input.args[0];
+  const id = typeof rawId === 'string' ? rawId.trim() : '';
+  if (id === '') {
+    throw new AppError(
+      'parameter_invalid',
+      'A task id is required.',
+      'Run `ffbeacon status` to list task ids, then `ffbeacon verify <id>`.',
+      { fields: [{ field: 'id', reason: 'required' }] },
+    );
+  }
+  const result = await callServer(`/api/tasks/${encodeURIComponent(id)}/verify`);
+  const parsed = verifyDataSchema.safeParse(result.data);
+  if (!parsed.success) {
+    throw new AppError(
+      'unknown',
+      'The service returned a verify response that does not match the contract.',
+      'Check that the CLI and service come from the same build.',
+      {},
+    );
+  }
+  if (isJsonOutput(input.json)) {
+    writeJsonEnvelope(parsed.data, result.warnings);
+  } else {
+    printVerify(parsed.data);
+  }
+  return parsed.data.passed ? 0 : 1;
+}
+
+/** `raw -- ...` / `raw --argv '[...]'` / `raw --from-task <id>` — diagnostic passthrough. */
+export async function rawAction(input: CommandInvocation): Promise<number> {
+  const tokens = input.args
+    .flatMap((value) => (Array.isArray(value) ? value : [value]))
+    .filter((value): value is string => typeof value === 'string');
+  const fromTask = text(input.options.fromTask);
+  const argvJson = input.options.argv;
+  const hasTokens = tokens.length > 0;
+  const hasArgvJson = argvJson !== undefined;
+
+  if ([hasTokens, hasArgvJson, fromTask !== null].filter(Boolean).length !== 1) {
+    throw new AppError(
+      'parameter_invalid',
+      'Pass exactly one of `-- <tokens>`, --argv or --from-task.',
+      'Example: `ffbeacon raw --from-task t_1a2b --dry-run`.',
+      { fields: [{ field: 'argv', reason: 'exactly_one_source' }] },
+    );
+  }
+
+  let argv: string[] | undefined;
+  if (hasArgvJson) {
+    const parsed = parseArgvJson(argvJson);
+    if (parsed === null) {
+      throw new AppError(
+        'parameter_invalid',
+        '--argv must be a JSON array of strings.',
+        'Pass the same tokens you would put after `--`, as a JSON array.',
+        { fields: [{ field: 'argv', reason: 'invalid_json_array' }] },
+      );
+    }
+    argv = parsed;
+  } else if (hasTokens) {
+    argv = tokens;
+  }
+
+  const ffmpeg = text(input.options.ffmpeg);
+  const timeout = integerOption(input.options.timeout, 600, 1);
+  const tool = text(input.options.tool);
+
+  const body: Record<string, unknown> = {
+    dry_run: input.options.dryRun === true,
+    timeout,
+  };
+  if (argv !== undefined) {
+    body.argv = argv;
+  }
+  if (fromTask !== null) {
+    body.from_task = fromTask;
+  }
+  if (tool !== null) {
+    body.tool = tool;
+  }
+  if (ffmpeg !== null) {
+    body.ffmpeg = resolve(ffmpeg);
+  }
+
+  const result = await callServer(
+    API_RAW_PATH,
+    { method: 'POST', body: JSON.stringify(body) },
+    Math.max(30_000, (timeout + 30) * 1000),
+  );
+  const parsed = rawDataSchema.safeParse(result.data);
+  if (!parsed.success) {
+    throw new AppError(
+      'unknown',
+      'The service returned a raw response that does not match the contract.',
+      'Check that the CLI and service come from the same build.',
+      {},
+    );
+  }
+  if (isJsonOutput(input.json)) {
+    writeJsonEnvelope(parsed.data, result.warnings);
+  } else {
+    printRaw(parsed.data);
+  }
+  // A non-zero tool exit is data; the command itself succeeded.
+  return 0;
+}
+
+async function fetchTaskSummary(id: string): Promise<TaskSummary> {
+  const result = await callServer(`/api/tasks/${encodeURIComponent(id)}`);
+  const parsed = taskDetailSchema.safeParse(result.data);
+  if (!parsed.success) {
+    throw new AppError(
+      'unknown',
+      'The service returned a task detail that does not match the contract.',
+      'Check that the CLI and service come from the same build.',
+      {},
+    );
+  }
+  return parsed.data.summary;
+}
+
+function integerOption(value: unknown, fallback: number, min: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return fallback;
+  }
+  return Math.max(min, Math.trunc(value));
+}
+
+function parseArgvJson(value: unknown): string[] | null {
+  let parsed = value;
+  if (typeof value === 'string') {
+    try {
+      parsed = JSON.parse(value);
+    } catch {
+      return null;
+    }
+  }
+  if (!Array.isArray(parsed) || parsed.length === 0) {
+    return null;
+  }
+  return parsed.every((item): item is string => typeof item === 'string') ? parsed : null;
+}
+
 function readParamsFile(file: string): unknown {
   const path = resolve(file);
   let stats: ReturnType<typeof statSync>;
@@ -673,7 +939,7 @@ function unreachableError(
 }
 
 function printInfoTable(info: InfoData): void {
-  writeLine(`FFBeacon ${info.version}`);
+  writeLine(`FFBeacon ${info.version}${info.commit ? ` (${info.commit.slice(0, 7)})` : ''}`);
   writeLine(
     `server    ${info.server.url}  pid ${info.server.pid}  up ${formatUptime(info.server.uptime)}`,
   );
@@ -692,6 +958,17 @@ function printInfoTable(info: InfoData): void {
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function printSettingsTable(data: SettingsView): void {
+  writeLine(`config    ${data.path}`);
+  writeLine(`ffmpeg    ${valueOrDash(data.ffmpeg.path)}`);
+  writeLine(`ffprobe   ${valueOrDash(data.ffmpeg.ffprobe_path)}`);
+  writeLine(
+    `queue     trial ${data.execution.trial_concurrency}  render ${data.execution.render_concurrency}`,
+  );
+  writeLine(`temp      max ${formatBytes(data.execution.max_temp_bytes)}`);
+  writeLine(`output    ${valueOrDash(data.output.default_dir)}`);
 }
 
 function printProbeTable(data: ProbeData): void {
@@ -730,6 +1007,43 @@ function printProbeTable(data: ProbeData): void {
   writeLine(`size      ${formatBytes(facts.size)}  bitrate ${formatBitrate(facts.bitrate)}`);
 }
 
+function printDoctor(data: DoctorData): void {
+  writeLine(`ffmpeg    ${data.ffmpeg.path}`);
+  writeLine(`version   ${valueOrDash(data.ffmpeg.version)}  os ${data.os}`);
+  writeLine(`digest    ${data.capability_digest}`);
+  writeLine(
+    `verified  ${data.verified_at}${data.cached ? ' (cached)' : ''}  expires ${data.expires_at}`,
+  );
+  writeLine(`hwaccels  ${data.hwaccels.length === 0 ? '-' : data.hwaccels.join(', ')}`);
+  writeLine(
+    [
+      'ENCODER'.padEnd(16),
+      'CODEC'.padEnd(5),
+      'HW'.padEnd(12),
+      'STATUS'.padEnd(10),
+      'QUALITY'.padEnd(20),
+      'DETAIL',
+    ].join(' '),
+  );
+  for (const row of data.encoders) {
+    const status = row.verified ? 'ok' : row.present ? 'failed' : 'absent';
+    const quality = `${row.quality_option} ${row.quality_range.min}-${row.quality_range.max}`;
+    writeLine(
+      [
+        row.name.padEnd(16),
+        row.codec.padEnd(5),
+        row.hwaccel.padEnd(12),
+        status.padEnd(10),
+        quality.padEnd(20),
+        row.error ?? '',
+      ].join(' '),
+    );
+  }
+  writeLine(
+    `filters   ${data.filters.map((row) => `${row.name} ${row.present ? 'ok' : 'missing'}`).join(', ')}`,
+  );
+}
+
 function printPresetsTable(data: PresetListData): void {
   if (data.presets.length === 0) {
     writeLine('no presets');
@@ -738,6 +1052,51 @@ function printPresetsTable(data: PresetListData): void {
   for (const preset of data.presets) {
     const kind = preset.builtin ? 'builtin' : 'custom ';
     writeLine(`${preset.name.padEnd(24)} ${kind} ${preset.description}`);
+  }
+}
+
+function printWait(data: WaitData): void {
+  for (const task of data.tasks) {
+    const where =
+      task.terminal || task.phase === null
+        ? ''
+        : ` ${task.phase}${task.progress === null ? '' : ` ${task.progress.toFixed(1)}%`}`;
+    writeLine(`${task.id}  ${task.status}${where}`);
+  }
+  if (data.pending_review) {
+    logError('draft needs review; confirm or reject it in the FFBeacon UI.');
+  } else if (data.timed_out) {
+    logError(`timed out after ${data.waited_ms} ms; tasks are still active.`);
+  }
+}
+
+function printVerify(data: VerifyData): void {
+  writeLine(`task       ${data.task_id}`);
+  writeLine(`output     ${data.output_path}`);
+  writeLine(`size       ${formatBytes(data.file_bytes)}  source ${formatBytes(data.source_bytes)}`);
+  for (const check of data.checks) {
+    const mark = check.ok === null ? '-' : check.ok ? 'ok' : 'FAIL';
+    writeLine(
+      `${mark.padEnd(5)} ${check.name.padEnd(13)} expected ${valueOrDash(check.expected)}  actual ${valueOrDash(check.actual)}`,
+    );
+  }
+  writeLine(data.passed ? 'passed     yes' : 'passed     no');
+}
+
+function printRaw(data: RawData): void {
+  writeLine(`raw_id     ${data.raw_id}`);
+  writeLine(`tool       ${data.tool}${data.from_task === null ? '' : `  from ${data.from_task}`}`);
+  if (data.dry_run) {
+    writeLine('dry_run    yes');
+  } else {
+    writeLine(
+      `exit       ${valueOrDash(data.exit_code)}${data.timed_out ? ' (timed out)' : ''}  ${data.duration_ms ?? 0} ms`,
+    );
+    writeLine(`log        ${valueOrDash(data.log_path)}`);
+  }
+  writeLine(`argv       ${JSON.stringify(data.argv)}`);
+  if (data.stderr_tail !== '') {
+    logError(data.stderr_tail);
   }
 }
 
@@ -785,6 +1144,19 @@ function printTaskDetail(detail: TaskDetail): void {
     writeLine(`media       ${detail.media.media_id} ${detail.media.path}`);
   }
   writeLine(`created     ${task.created_at} by ${task.created_by}`);
+  if (task.attempt > 1) {
+    writeLine(`attempt     ${task.attempt}`);
+  }
+  if (detail.build.created || detail.build.runner) {
+    writeLine(
+      `build       created ${describeBuild(detail.build.created)}  ran ${describeBuild(detail.build.runner)}`,
+    );
+    if (createdAndRanDiffer(detail.build.created, detail.build.runner)) {
+      logError(
+        'warning: this task was compiled by a different build than the one that ran it; compare both before trusting the error.',
+      );
+    }
+  }
   writeLine(
     `params      ${valueOrDash(detail.params_hash)} contract ${valueOrDash(detail.params_contract)}`,
   );
@@ -815,6 +1187,23 @@ function printTaskDetail(detail: TaskDetail): void {
       logError(`hint:  ${detail.error.hint}`);
     }
   }
+}
+
+function describeBuild(build: TaskBuild | null): string {
+  if (!build) {
+    return '-';
+  }
+  const commit = build.commit ? `+${build.commit.slice(0, 7)}` : '';
+  const boot = build.boot_id ? ` boot ${build.boot_id.slice(0, 8)}` : '';
+  return `${build.version}${commit}${boot}`;
+}
+
+function createdAndRanDiffer(created: TaskBuild | null, runner: TaskBuild | null): boolean {
+  return (
+    created !== null &&
+    runner !== null &&
+    (created.version !== runner.version || created.commit !== runner.commit)
+  );
 }
 
 function dimensions(width: number | null, height: number | null): string {

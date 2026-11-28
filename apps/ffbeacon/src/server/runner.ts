@@ -5,10 +5,13 @@ import {
   type ErrorCode,
   type ErrorInfo,
   type FfmpegInfo,
+  MAX_TASK_ATTEMPTS,
   makeError,
+  type TaskBuild,
   type TaskKind,
 } from '@ffbeacon/contract';
 import { createProgressTracker } from '@ffbeacon/ffmpeg';
+import { currentBuild } from './build';
 import { killProcessTree } from './process';
 import { getMediaById } from './repo/media';
 import {
@@ -19,8 +22,10 @@ import {
   nextQueuedTask,
   type TaskRow,
   toTaskSummary,
+  updateTaskPhase,
   updateTaskProgress,
 } from './repo/tasks';
+import { openTaskLog, type TaskLogSink } from './service/log-sink';
 import {
   buildMeasureArgv,
   durationMsFromStored,
@@ -52,6 +57,8 @@ export interface RunnerOptions {
   execution: Config['execution'];
   events?: EventBus;
   now?: () => number;
+  /** Identity of this process; recorded per task and in each attempt's log header. */
+  build?: TaskBuild;
   /** Test seam: observes the spawned encoder pid (process-tree kill checks). */
   onSpawn?: (taskId: string, pid: number) => void;
 }
@@ -170,7 +177,12 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
       return false;
     }
 
-    const running = markTaskRunning(db, row.id, new Date(now()).toISOString());
+    const startedIso = new Date(now()).toISOString();
+    const runMetaJson = JSON.stringify({
+      build: options.build ?? currentBuild(),
+      started_at: startedIso,
+    });
+    const running = markTaskRunning(db, row.id, startedIso, runMetaJson);
     if (!running) {
       return false;
     }
@@ -256,17 +268,24 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
       job.kind === 'render'
         ? 'execution.render_timeout_seconds'
         : 'execution.trial_timeout_seconds';
-    let sink: ReturnType<ReturnType<typeof Bun.file>['writer']> | null = null;
+    let sink: TaskLogSink | null = null;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let stderrTail = '';
     const tracker = createProgressTracker(durationOf(row));
     let lastProgressAt = 0;
+    let muxingMarked = false;
 
     const onProgressLine = (line: string): void => {
       if (!tracker.consume(line)) {
         return;
       }
       const state = tracker.state();
+      if (state.ended && !muxingMarked) {
+        // ffmpeg is done writing frames but may still be finalizing the
+        // container; 100% must not read as "finished" yet (plan T2.1).
+        muxingMarked = true;
+        publish(updateTaskPhase(db, row.id, 'muxing', ['probing', 'encoding']));
+      }
       const nowMs = now();
       if (!state.ended && nowMs - lastProgressAt < PROGRESS_INTERVAL_MS) {
         return;
@@ -324,8 +343,11 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
         // The log sink is its own failure domain: an unwritable log is an
         // output/permission problem, not an encoder spawn failure.
         try {
-          rmSync(logPath, { force: true });
-          sink = Bun.file(logPath).writer();
+          sink = openTaskLog(
+            logPath,
+            runHeader(row, argv, ffmpegPath, options.build ?? currentBuild(), now()),
+            { append: row.attempt > 1 },
+          );
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);
           publish(
@@ -388,8 +410,15 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
         clearTimeout(timer);
       }
       if (sink) {
+        const notes = [
+          job.timedOut ? 'timeout' : null,
+          job.cancelRequested ? 'canceled' : null,
+          spawnError !== null ? `spawn failed: ${spawnError}` : null,
+        ].filter((note): note is string => note !== null);
         try {
-          await sink.end();
+          await sink.end(
+            `===== exit ${exitCode}${notes.length > 0 ? ` (${notes.join(', ')})` : ''} | attempt ${row.attempt}/${MAX_TASK_ATTEMPTS} | ${new Date(now()).toISOString()} =====`,
+          );
         } catch {
           // The log file is best effort; a failed close must not change state.
         }
@@ -463,6 +492,7 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
     }
 
     let metricsJson: string | null = null;
+    publish(updateTaskPhase(db, row.id, 'finalizing', ['probing', 'encoding', 'muxing']));
     if (job.kind === 'trial') {
       metricsJson = await measureTrialQuality(row, outputPath as string, ffmpegPath, job, bytes);
       if (job.cancelRequested) {
@@ -697,9 +727,32 @@ function settlesWithin(promise: Promise<unknown>, ms: number): Promise<void> {
   });
 }
 
+/**
+ * First lines of every attempt. The build/boot line is the anchor when a job
+ * was started by an older binary than the one currently on disk: an error in
+ * the log can always be traced back to the exact build that produced it.
+ */
+function runHeader(
+  row: TaskRow,
+  argv: string[],
+  ffmpegPath: string,
+  build: TaskBuild,
+  nowMs: number,
+): string[] {
+  const commit = build.commit ? ` (${build.commit.slice(0, 12)})` : '';
+  return [
+    `===== FFBeacon ${row.kind} ${row.id} | attempt ${row.attempt}/${MAX_TASK_ATTEMPTS} | ${new Date(nowMs).toISOString()} =====`,
+    `build ${build.version}${commit} | boot ${build.boot_id ?? 'unknown'} | ffmpeg ${ffmpegPath}`,
+    `source ${row.source_path_snapshot ?? '-'}`,
+    `output ${row.output_path ?? '-'}`,
+    `argv ${[ffmpegPath, ...argv].join(' ')}`,
+    '',
+  ];
+}
+
 async function pumpStream(
   stream: ReadableStream<Uint8Array>,
-  sink: Bun.FileSink | null,
+  sink: TaskLogSink | null,
   onLine: (line: string) => void,
 ): Promise<void> {
   const reader = stream.getReader();
@@ -713,7 +766,6 @@ async function pumpStream(
       }
       if (value && value.byteLength > 0) {
         sink?.write(value);
-        sink?.flush();
       }
       pending += decoder.decode(value, { stream: true });
       let newline = pending.indexOf('\n');

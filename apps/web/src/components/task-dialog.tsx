@@ -1,6 +1,28 @@
-import type { TaskDetail, TaskStatus, TaskSummary } from '@ffbeacon/contract';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import type {
+  TaskBuild,
+  TaskDetail,
+  TaskStatus,
+  TaskSummary,
+  VerifyCheck,
+  VerifyData,
+} from '@ffbeacon/contract';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { toast } from 'sonner';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Switch } from '@/components/ui/switch';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import {
   type ApiError,
   confirmTask,
@@ -12,16 +34,21 @@ import {
   taskFileUrl,
   taskThumbnailUrl,
   toApiError,
+  verifyTask,
 } from '../lib/api';
+import { filterKeyLines } from '../lib/taskLog';
+import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
 import { formatBytes } from './source-panel';
-import { Field, Pill } from './ui';
+import { Dot, Field, Panel, Pill } from './ui';
 
 interface TaskDialogProps {
   taskId: string;
+  offline: boolean;
   onClose: () => void;
   onCancel: (id: string) => void;
   onOpen: (id: string) => void;
   onMutated: () => void;
+  onCompare: (id: string) => void;
   cancelling: boolean;
 }
 
@@ -46,14 +73,17 @@ type ReviewPhase = (typeof REVIEW_PHASE)[keyof typeof REVIEW_PHASE];
 /** Detail inspector for one task: review drafts, compiled plan, argv, log. */
 export function TaskDialog({
   taskId,
+  offline,
   onClose,
   onCancel,
   onOpen,
   onMutated,
+  onCompare,
   cancelling,
 }: TaskDialogProps) {
   const [detail, setDetail] = useState<TaskDetail | null>(null);
   const [lines, setLines] = useState<string[]>([]);
+  const [logMode, setLogMode] = useState<'key' | 'all'>('key');
   const [error, setError] = useState<ApiError | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   /** The output path whose `<video>` failed; a new output gets a fresh try. */
@@ -68,23 +98,13 @@ export function TaskDialog({
   const [reviewPhase, setReviewPhase] = useState<ReviewPhase>('idle');
   const [reviewError, setReviewError] = useState<ApiError | null>(null);
   const [groupTasks, setGroupTasks] = useState<TaskSummary[]>([]);
+  const [verify, setVerify] = useState<VerifyData | null>(null);
+  const [verifyError, setVerifyError] = useState<ApiError | null>(null);
+  const [verifying, setVerifying] = useState(false);
   const cursorRef = useRef<string | null>(null);
   const logRef = useRef<HTMLPreElement | null>(null);
   const pinnedRef = useRef(true);
-  const panelRef = useRef<HTMLDivElement | null>(null);
   const copyTimer = useRef<number | undefined>(undefined);
-
-  // Open takes focus into the panel; close hands it back to the trigger row.
-  // A full focus trap is deliberately not implemented (known gap).
-  useEffect(() => {
-    const previous = document.activeElement;
-    panelRef.current?.focus();
-    return () => {
-      if (previous instanceof HTMLElement && document.contains(previous)) {
-        previous.focus();
-      }
-    };
-  }, []);
 
   useEffect(() => {
     return () => {
@@ -136,8 +156,13 @@ export function TaskDialog({
         }
       } catch (cause) {
         if (!stopped) {
-          setError(toApiError(cause));
-          timer = setTimeout(tick, 3000);
+          const failure = toApiError(cause);
+          setError(failure);
+          // A missing task will never come back; stop polling instead of
+          // spinning on a permanent 404.
+          if (failure.code !== 'task_not_found') {
+            timer = setTimeout(tick, 3000);
+          }
         }
       }
     };
@@ -151,25 +176,23 @@ export function TaskDialog({
     };
   }, [taskId]);
 
+  const visibleLines = useMemo(
+    () => (logMode === 'key' ? filterKeyLines(lines) : lines),
+    [lines, logMode],
+  );
+
   useEffect(() => {
-    if (lines.length === 0) {
+    if (visibleLines.length === 0) {
       return;
     }
     const element = logRef.current;
     if (element && pinnedRef.current) {
       element.scrollTop = element.scrollHeight;
     }
-  }, [lines]);
+  }, [visibleLines]);
 
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  // Page-level detail view: Escape would discard typed review input, so the
+  // route is left through the explicit 返回 actions only.
 
   // Comparison rows are one snapshot per group; the live row below is merged
   // from `detail`, and opening another row remounts the dialog.
@@ -183,7 +206,14 @@ export function TaskDialog({
     void listTasksByGroup(groupId)
       .then((page) => {
         if (!stopped) {
-          setGroupTasks(page.tasks);
+          // The API window is ordered by seq, which moves when a row updates;
+          // the group list follows creation order so refresh never reorders it.
+          setGroupTasks(
+            [...page.tasks].sort(
+              (left, right) =>
+                left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id),
+            ),
+          );
         }
       })
       .catch(() => {
@@ -203,6 +233,8 @@ export function TaskDialog({
     summary?.kind === 'trial'
       ? groupTasks.map((row) => (row.id === summary.id ? summary : row))
       : [];
+  const groupTrials = comparisonRows.filter((row) => row.kind === 'trial');
+  const canCompare = groupTrials.length >= 2;
   const reviewing = reviewPhase !== 'idle';
   const cancellable =
     summary !== null && (summary.status === 'queued' || summary.status === 'running');
@@ -210,6 +242,13 @@ export function TaskDialog({
     summary !== null && summary.status === 'done' && detail?.output_path !== null;
   const artifactKey = detail?.output_path ?? '';
   const previewFailed = artifactKey !== '' && failedPreviewKey === artifactKey;
+  const verifyCounts =
+    verify === null
+      ? null
+      : {
+          fail: verify.checks.filter((check) => check.ok === false).length,
+          untested: verify.checks.filter((check) => check.ok === null).length,
+        };
 
   const copyArgv = async (text: string): Promise<void> => {
     let ok = true;
@@ -297,6 +336,30 @@ export function TaskDialog({
     }
   };
 
+  const runVerify = async (): Promise<void> => {
+    if (verifying) {
+      return;
+    }
+    setVerifying(true);
+    setVerifyError(null);
+    try {
+      const result = await verifyTask(taskId);
+      setVerify(result);
+      const untested = result.checks.filter((check) => check.ok === null).length;
+      toast.success(
+        !result.passed
+          ? '校验完成，有未通过项'
+          : untested > 0
+            ? `校验通过，${untested} 项未测`
+            : '校验通过',
+      );
+    } catch (cause) {
+      setVerifyError(toApiError(cause));
+    } finally {
+      setVerifying(false);
+    }
+  };
+
   const deriveRender = async (): Promise<void> => {
     if (reviewing) {
       return;
@@ -315,77 +378,69 @@ export function TaskDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50">
-      <button
-        type="button"
-        aria-label="关闭任务详情"
-        className="fade-in absolute inset-0 cursor-default bg-[rgba(31,35,40,0.4)] backdrop-blur-[2px]"
-        onClick={onClose}
-      />
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`任务 ${taskId}`}
-        tabIndex={-1}
-        className="drawer-in absolute top-0 right-0 flex h-full w-[min(560px,100vw)] flex-col border-l border-[color:var(--line-strong)] bg-[var(--surface)] shadow-[-24px_0_60px_-30px_rgba(31,35,40,0.35)] outline-none"
-      >
-        <header className="flex items-start justify-between gap-3 border-b border-[color:var(--line)] px-5 py-4">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2.5">
-              <span className="micro">TASK · {summary?.kind?.toUpperCase() ?? '—'}</span>
-              {summary ? <StatusPill status={summary.status} /> : null}
-            </div>
-            <h2 className="mt-1.5 truncate text-[16px] font-semibold tracking-tight">
+    <div className="page-in">
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-4">
+        <div className="min-w-0">
+          <button
+            type="button"
+            className="mb-2 inline-flex items-center gap-1.5 text-meta text-muted-foreground transition-colors hover:text-foreground"
+            onClick={onClose}
+          >
+            ← 返回任务
+          </button>
+          <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+            <h1 className="truncate text-page font-semibold tracking-tight">
               {summary?.source_name ?? taskId}
-            </h2>
-            <p className="mt-0.5 truncate font-mono text-[11.5px] text-[var(--faint)]">{taskId}</p>
+            </h1>
+            {summary ? <StatusPill status={summary.status} phase={summary.phase} /> : null}
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {cancellable ? (
-              <Button
-                variant="destructive"
-                size="xs"
-                disabled={cancelling}
-                onClick={() => onCancel(taskId)}
-              >
-                {cancelling ? '取消中…' : '取消任务'}
-              </Button>
-            ) : null}
-            <Button variant="ghost" size="icon-sm" aria-label="关闭任务详情" onClick={onClose}>
-              <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-                <path
-                  d="M3 3l8 8M11 3l-8 8"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                />
-              </svg>
+          <p className="mt-0.5 truncate font-mono text-meta text-muted-foreground">
+            {taskId}
+            {summary === null ? '' : ` · ${summary.kind === 'trial' ? '试编码' : '交付渲染'}`}
+          </p>
+        </div>
+        {cancellable ? (
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              variant="destructive"
+              size="sm"
+              disabled={cancelling || offline}
+              onClick={() => onCancel(taskId)}
+            >
+              {cancelling ? '取消中…' : '取消任务'}
             </Button>
           </div>
-        </header>
+        ) : null}
+      </div>
 
-        <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5">
+      <div className="grid items-start gap-4 pb-4 xl:grid-cols-[minmax(0,1fr)_360px]">
+        <div className="min-w-0 space-y-4">
           {error ? (
-            <div className="rounded-xl border border-[color:rgba(207,34,46,0.25)] bg-[rgba(207,34,46,0.06)] px-4 py-3">
-              <p className="text-[13px] font-medium text-[var(--danger)]">{error.message}</p>
-              <p className="mt-1 break-all text-[12px] leading-relaxed text-[var(--muted-2)]">
+            <Alert
+              variant="destructive"
+              className="border-destructive/30 bg-destructive/10 text-destructive"
+            >
+              <AlertTitle>{error.message}</AlertTitle>
+              <AlertDescription className="break-all text-muted-foreground">
                 {error.hint}
-              </p>
-            </div>
+              </AlertDescription>
+            </Alert>
           ) : null}
 
           {detail ? (
             <>
               {isRenderDraft ? (
-                <Section title="交付确认">
-                  <p className="mb-3 text-[12.5px] leading-relaxed text-[var(--muted-2)]">
-                    确认后这个草稿会进入渲染队列并写入下面的路径；驳回会结束草稿并把原因记给创建者。
-                  </p>
-                  <label className="block">
-                    <span className="micro">输出路径</span>
-                    <input
-                      className="input-field mt-1.5 w-full font-mono text-[12.5px]"
+                <Panel
+                  title="交付确认"
+                  description="确认后进入渲染队列并写入下面的路径；驳回会结束草稿并记录原因。"
+                >
+                  <div className="space-y-1.5">
+                    <Label htmlFor="review-output" className="text-meta text-muted-foreground">
+                      输出路径
+                    </Label>
+                    <Input
+                      id="review-output"
+                      className="font-mono text-body-sm"
                       value={outputPath}
                       aria-invalid={outputInvalid}
                       spellCheck={false}
@@ -396,11 +451,11 @@ export function TaskDialog({
                         setSuggestedOutput(null);
                       }}
                     />
-                  </label>
+                  </div>
                   {suggestedOutput ? (
                     <button
                       type="button"
-                      className="mt-1.5 block max-w-full truncate text-left font-mono text-[11.5px] text-[var(--muted-2)] underline underline-offset-2 hover:text-[var(--fg)]"
+                      className="mt-1.5 block max-w-full truncate text-left font-mono text-meta text-muted-foreground underline underline-offset-2 hover:text-foreground"
                       title={suggestedOutput}
                       onClick={() => {
                         setOutputTouched(true);
@@ -412,22 +467,31 @@ export function TaskDialog({
                       改用建议路径 {suggestedOutput}
                     </button>
                   ) : null}
-                  <label className="mt-3 flex items-center gap-2 text-[12.5px] text-[var(--muted-2)]">
-                    <input
-                      type="checkbox"
+                  <div className="mt-3 flex items-center gap-2.5">
+                    <Switch
+                      id="review-overwrite"
                       checked={overwrite}
-                      onChange={(event) => setOverwrite(event.target.checked)}
+                      onCheckedChange={setOverwrite}
+                      disabled={reviewing || offline}
                     />
-                    允许覆盖已存在的同名文件
-                  </label>
-                  <p className="mt-2 font-mono text-[11.5px] text-[var(--faint)]">
+                    <Label
+                      htmlFor="review-overwrite"
+                      className="text-body-sm font-normal text-muted-foreground"
+                    >
+                      允许覆盖已存在的同名文件
+                    </Label>
+                  </div>
+                  <p className="mt-2 font-mono text-meta text-muted-foreground">
                     参数 {detail.params_hash?.slice(0, 16) ?? '—'} · 契约 v
                     {detail.params_contract ?? '—'}
                   </p>
-                  <label className="mt-4 block">
-                    <span className="micro">驳回原因</span>
-                    <input
-                      className="input-field mt-1.5 w-full text-[12.5px]"
+                  <div className="mt-4 space-y-1.5">
+                    <Label htmlFor="review-note" className="text-meta text-muted-foreground">
+                      驳回原因
+                    </Label>
+                    <Input
+                      id="review-note"
+                      className="text-body-sm"
                       value={note}
                       placeholder="仅驳回时填写"
                       aria-invalid={noteInvalid}
@@ -436,26 +500,37 @@ export function TaskDialog({
                         setNoteInvalid(false);
                       }}
                     />
-                  </label>
+                  </div>
                   {reviewError ? <ReviewError error={reviewError} /> : null}
                   <div className="mt-4 flex flex-wrap items-center gap-2">
-                    <Button size="sm" disabled={reviewing} onClick={() => void confirmDraft()}>
+                    <Button
+                      size="sm"
+                      disabled={reviewing || offline}
+                      onClick={() => void confirmDraft()}
+                    >
                       {reviewPhase === 'confirming' ? '确认中…' : '确认并渲染'}
                     </Button>
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={reviewing}
+                      disabled={reviewing || offline}
                       onClick={() => void rejectDraft()}
                     >
                       {reviewPhase === 'rejecting' ? '驳回中…' : '驳回草稿'}
                     </Button>
                   </div>
-                </Section>
+                </Panel>
               ) : null}
 
-              <Section title="任务">
+              <Panel title="任务">
                 <dl>
+                  {detail.summary.status === 'running' && detail.summary.phase !== null ? (
+                    <Field
+                      label="阶段"
+                      value={phaseLabel(detail.summary.phase) ?? detail.summary.phase}
+                      mono={false}
+                    />
+                  ) : null}
                   <Field label="源文件" value={detail.source_path ?? '—'} />
                   {isRenderDraft ? null : <Field label="产物" value={detail.output_path ?? '—'} />}
                   {detail.derived_from_task_id ? (
@@ -464,6 +539,23 @@ export function TaskDialog({
                   <Field label="创建者" value={detail.summary.created_by} />
                   <Field label="创建时间" value={formatTime(detail.summary.created_at)} />
                   <Field label="结束时间" value={formatTime(detail.summary.finished_at)} />
+                  {detail.summary.attempt > 1 ? (
+                    <Field
+                      label="运行尝试"
+                      value={`第 ${detail.summary.attempt} 次`}
+                      mono={false}
+                    />
+                  ) : null}
+                  {detail.build.created ? (
+                    <Field
+                      label="编译构建"
+                      value={formatBuild(detail.build.created)}
+                      tone="muted"
+                    />
+                  ) : null}
+                  {detail.build.runner ? (
+                    <Field label="执行构建" value={formatBuild(detail.build.runner)} tone="muted" />
+                  ) : null}
                   {detail.review.confirmed_at ? (
                     <Field label="确认时间" value={formatTime(detail.review.confirmed_at)} />
                   ) : null}
@@ -479,12 +571,95 @@ export function TaskDialog({
                     <Field label="产物大小" value={formatBytes(detail.summary.output_bytes)} />
                   ) : null}
                 </dl>
-              </Section>
+                {buildsDiffer(detail.build.created, detail.build.runner) ? (
+                  <p className="mt-2 text-meta leading-relaxed text-warning">
+                    该任务的命令由另一个构建编译、又由另一个构建执行；排查报错时以日志头部的 build
+                    行为准。
+                  </p>
+                ) : null}
+              </Panel>
+
+              {summary?.status === 'done' ? (
+                <Panel
+                  title="产物校验"
+                  description="只读复测编码器、像素格式、容器、faststart、时长与体积比；未校验时不会假定通过。"
+                  actions={
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      disabled={verifying || offline}
+                      onClick={() => void runVerify()}
+                    >
+                      {verifying ? '校验中…' : verify === null ? '校验成品' : '重新校验'}
+                    </Button>
+                  }
+                >
+                  {verifyError ? <ReviewError error={verifyError} /> : null}
+                  {verify === null || verifyCounts === null ? null : (
+                    <div>
+                      <div className="mb-2 flex flex-wrap items-center gap-2">
+                        {verifyCounts.fail > 0 ? (
+                          <Pill tone="danger">有 {verifyCounts.fail} 项未通过</Pill>
+                        ) : verify.passed && verifyCounts.untested === 0 ? (
+                          <Pill tone="ok">全部通过</Pill>
+                        ) : (
+                          <Pill tone="warn">
+                            {verify.passed ? '通过' : '未通过'} · {verifyCounts.untested} 项未测
+                          </Pill>
+                        )}
+                        <span className="font-mono text-meta text-muted-foreground">
+                          {verify.file_bytes === null ? '大小未知' : formatBytes(verify.file_bytes)}
+                          {verify.size_ratio === null
+                            ? ''
+                            : ` · 体积比 ${verify.size_ratio.toFixed(3)}`}
+                        </span>
+                      </div>
+                      <div className="overflow-hidden rounded-lg border border-border">
+                        <Table>
+                          <TableHeader>
+                            <TableRow className="hover:bg-transparent">
+                              <TableHead className="h-8 w-[128px] pl-3 text-2xs">检查</TableHead>
+                              <TableHead className="h-8 text-2xs">期望</TableHead>
+                              <TableHead className="h-8 pr-3 text-2xs">实测</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {verify.checks.map((check) => (
+                              <TableRow key={check.name} className="hover:bg-transparent">
+                                <TableCell className="py-1.5 pl-3 text-meta">
+                                  <span className="flex items-center gap-1.5">
+                                    <CheckMark ok={check.ok} />
+                                    <span className="truncate text-muted-foreground">
+                                      {CHECK_LABEL[check.name]}
+                                    </span>
+                                  </span>
+                                </TableCell>
+                                <TableCell className="max-w-0 truncate py-1.5 font-mono text-meta text-muted-foreground">
+                                  {check.expected ?? '—'}
+                                </TableCell>
+                                <TableCell className="max-w-0 truncate py-1.5 pr-3 font-mono text-meta text-foreground">
+                                  {check.actual ?? '—'}
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                      <p
+                        className="mt-1.5 truncate font-mono text-2xs text-muted-foreground"
+                        title={verify.output_path}
+                      >
+                        {verify.output_path}
+                      </p>
+                    </div>
+                  )}
+                </Panel>
+              ) : null}
 
               {isDoneTrial ? (
-                <Section title="画质指标">
+                <Panel title="画质指标">
                   {metrics === null ? (
-                    <p className="text-[12px] leading-relaxed text-[var(--muted-2)]">
+                    <p className="text-meta leading-relaxed text-muted-foreground">
                       这个任务完成时没有记录画质指标；请结合产物体积和画面判断。
                     </p>
                   ) : (
@@ -511,55 +686,70 @@ export function TaskDialog({
                         />
                       </dl>
                       {metricNote === null ? null : (
-                        <p className="mt-2 text-[11.5px] leading-relaxed text-[var(--faint)]">
+                        <p className="mt-2 text-meta leading-relaxed text-muted-foreground">
                           {metricNote}
                         </p>
                       )}
                     </>
                   )}
-                </Section>
+                </Panel>
               ) : null}
 
-              {comparisonRows.length > 1 ? (
-                <Section title="同组对比">
-                  <p className="mb-2 text-[11.5px] leading-relaxed text-[var(--faint)]">
-                    同一次试编码创建的任务，按创建时间排列；点行切换到该任务。
-                  </p>
-                  <div className="overflow-hidden rounded-xl border border-[color:var(--line)]">
-                    <div className="flex items-center gap-3 border-b border-[color:var(--line)] bg-[rgba(31,35,40,0.02)] px-3 py-1.5 text-[11px] text-[var(--faint)]">
+              {comparisonRows.length > 0 ? (
+                <Panel
+                  title="同组对比"
+                  description={
+                    canCompare
+                      ? '同一次试编码创建的任务，按创建时间排列；点行切换到该任务。'
+                      : '组内至少需要 2 条 trial 才能并排对照。'
+                  }
+                  actions={
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={!canCompare}
+                      title={canCompare ? '并排比较同组 trial' : '同组至少需要 2 条 trial'}
+                      onClick={() => onCompare(taskId)}
+                    >
+                      对照
+                    </Button>
+                  }
+                >
+                  <div className="overflow-hidden rounded-xl border border-border">
+                    <div className="flex items-center gap-3 border-b border-border bg-accent px-3 py-1.5 text-2xs text-muted-foreground">
                       <span className="min-w-0 flex-1">任务</span>
                       <span className="w-[64px] shrink-0 text-right">SSIM</span>
                       <span className="w-[76px] shrink-0 text-right">体积</span>
                       <span className="w-[44px] shrink-0 text-right">状态</span>
                     </div>
-                    <ul className="divide-y divide-[color:var(--line)]">
+                    <ul className="divide-y divide-border">
                       {comparisonRows.map((row) => (
                         <li key={row.id}>
                           <button
                             type="button"
                             title={`${row.kind} · ${row.id}`}
                             onClick={() => onOpen(row.id)}
-                            className={`flex w-full items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-[rgba(31,35,40,0.025)] ${
-                              row.id === taskId ? 'bg-[rgba(31,35,40,0.03)]' : ''
+                            className={`flex w-full items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-accent ${
+                              row.id === taskId ? 'bg-accent' : ''
                             }`}
                           >
-                            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-[var(--muted-2)]">
+                            <span className="min-w-0 flex-1 truncate font-mono text-meta text-muted-foreground">
                               {row.id}
                               {row.id === taskId ? (
-                                <span className="ml-1.5 text-[10px] text-[var(--faint)]">当前</span>
+                                <span className="ml-1.5 text-2xs text-muted-foreground">当前</span>
                               ) : null}
                             </span>
                             <span
-                              className={`w-[64px] shrink-0 text-right font-mono text-[12px] ${
-                                row.ssim === null ? 'text-[var(--faint)]' : 'text-[var(--fg)]'
+                              className={`w-[64px] shrink-0 text-right font-mono text-meta ${
+                                row.ssim === null ? 'text-muted-foreground' : 'text-foreground'
                               }`}
                             >
                               {row.ssim === null ? '—' : row.ssim.toFixed(3)}
                             </span>
-                            <span className="w-[76px] shrink-0 text-right font-mono text-[12px] text-[var(--muted-2)]">
+                            <span className="w-[76px] shrink-0 text-right font-mono text-meta text-muted-foreground">
                               {row.output_bytes === null ? '—' : formatBytes(row.output_bytes)}
                             </span>
-                            <span className="w-[44px] shrink-0 text-right text-[11.5px] text-[var(--faint)]">
+                            <span className="w-[44px] shrink-0 text-right text-meta text-muted-foreground">
                               {STATUS_SHORT[row.status]}
                             </span>
                           </button>
@@ -568,61 +758,79 @@ export function TaskDialog({
                     </ul>
                   </div>
                   {groupTasks.length >= 50 ? (
-                    <p className="mt-1.5 text-[11px] text-[var(--faint)]">仅显示前 50 个任务。</p>
+                    <p className="mt-1.5 text-2xs text-muted-foreground">仅显示前 50 个任务。</p>
                   ) : null}
-                </Section>
+                </Panel>
               ) : null}
 
               {showArtifact ? (
-                <Section title="产物预览">
+                <Panel
+                  title="产物预览"
+                  actions={
+                    <a
+                      href={taskFileUrl(taskId)}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-meta text-muted-foreground underline-offset-2 hover:text-foreground hover:underline"
+                    >
+                      新标签打开
+                    </a>
+                  }
+                  bodyClassName="p-3"
+                >
                   {previewFailed ? (
-                    <p className="text-[11px] text-[var(--faint)]">产物已清理或不可用</p>
+                    <p className="text-2xs text-muted-foreground">产物已清理或不可用</p>
                   ) : (
-                    <>
-                      <div className="overflow-hidden rounded-xl border border-[color:var(--line)] bg-[#0f1216]">
-                        {/* biome-ignore lint/a11y/useMediaCaption: local trial artifact has no caption track */}
-                        <video
-                          key={taskId}
-                          className="block max-h-[300px] w-full object-contain"
-                          controls
-                          preload="metadata"
-                          poster={taskThumbnailUrl(taskId)}
-                          src={taskFileUrl(taskId)}
-                          onError={() => setFailedPreviewKey(artifactKey)}
-                        />
-                      </div>
-                      <a
-                        href={taskFileUrl(taskId)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="mt-2 inline-block text-[12px] text-[var(--muted-2)] underline-offset-2 hover:text-[var(--fg)] hover:underline"
-                      >
-                        新标签打开
-                      </a>
-                    </>
+                    <div className="overflow-hidden rounded-lg border border-border bg-black">
+                      {/* biome-ignore lint/a11y/useMediaCaption: local trial artifact has no caption track */}
+                      <video
+                        key={taskId}
+                        className="block max-h-[300px] w-full object-contain"
+                        controls
+                        preload="metadata"
+                        poster={taskThumbnailUrl(taskId)}
+                        src={taskFileUrl(taskId)}
+                        onError={() => setFailedPreviewKey(artifactKey)}
+                      />
+                    </div>
                   )}
-                </Section>
+                </Panel>
               ) : null}
 
               {isDoneTrial ? (
-                <Section title="交付">
-                  <p className="mb-3 text-[12.5px] leading-relaxed text-[var(--muted-2)]">
-                    用这个 trial 的参数生成交付草稿：先在草稿里确认输出路径，确认后才会真正渲染。
-                  </p>
+                <Panel
+                  title="交付"
+                  description="用这个 trial 的参数生成交付草稿：先在草稿里确认输出路径，确认后才会真正渲染。"
+                >
                   {reviewError ? <ReviewError error={reviewError} /> : null}
                   <Button
                     size="sm"
                     className="mt-3"
-                    disabled={reviewing}
+                    disabled={reviewing || offline}
                     onClick={() => void deriveRender()}
                   >
                     {reviewPhase === 'deriving' ? '创建中…' : '用这个 trial 创建交付'}
                   </Button>
-                </Section>
+                </Panel>
               ) : null}
 
               {detail.compiled ? (
-                <Section title="编译结果">
+                <Panel
+                  title="编译结果"
+                  actions={
+                    <Button
+                      variant="outline"
+                      size="xs"
+                      onClick={() => void copyArgv(detail.argv.join(' '))}
+                    >
+                      {copyState === 'copied'
+                        ? '已复制'
+                        : copyState === 'failed'
+                          ? '复制失败'
+                          : '复制命令'}
+                    </Button>
+                  }
+                >
                   <dl>
                     <Field label="编码器" value={detail.compiled.encoder ?? '—'} />
                     <Field
@@ -655,107 +863,164 @@ export function TaskDialog({
                       tone="muted"
                     />
                   </dl>
-                  <div className="mt-3 flex items-center justify-between gap-2">
-                    <span className="micro">ARGV</span>
-                    <Button
-                      variant="ghost"
-                      size="xs"
-                      onClick={() => void copyArgv(detail.argv.join(' '))}
-                    >
-                      {copyState === 'copied'
-                        ? '已复制'
-                        : copyState === 'failed'
-                          ? '复制失败'
-                          : '复制命令'}
-                    </Button>
-                  </div>
-                  <pre className="terminal mt-1.5 max-h-44 overflow-auto px-3 py-2.5 break-all whitespace-pre-wrap">
+                  <pre className="terminal mt-3 max-h-44 overflow-auto rounded-lg px-3 py-2.5 break-all whitespace-pre-wrap">
                     {detail.argv.join(' ')}
                   </pre>
-                </Section>
+                </Panel>
               ) : null}
 
               {detail.error ? (
-                <Section title="错误">
-                  <div className="rounded-xl border border-[color:rgba(207,34,46,0.25)] bg-[rgba(207,34,46,0.06)] px-4 py-3">
-                    <p className="font-mono text-[12.5px] font-medium text-[var(--danger)]">
-                      {detail.error.code} · {detail.error.message}
-                    </p>
-                    <p className="mt-1 text-[12px] leading-relaxed text-[var(--muted-2)]">
-                      {detail.error.hint}
-                    </p>
-                    {detail.error.details.stderr_tail ? (
-                      <pre className="terminal mt-2 max-h-36 overflow-auto px-2.5 py-2 break-all whitespace-pre-wrap">
-                        {String(detail.error.details.stderr_tail)}
-                      </pre>
-                    ) : null}
-                  </div>
-                </Section>
+                <Panel
+                  title="错误"
+                  className="border-destructive/30"
+                  headerClassName="border-destructive/20 bg-destructive/5"
+                >
+                  <p className="font-mono text-body-sm font-medium text-destructive">
+                    {detail.error.code} · {detail.error.message}
+                  </p>
+                  <p className="mt-1 text-meta leading-relaxed text-muted-foreground">
+                    {detail.error.hint}
+                  </p>
+                  {detail.error.details.stderr_tail ? (
+                    <pre className="terminal mt-2 max-h-36 overflow-auto rounded-lg px-2.5 py-2 break-all whitespace-pre-wrap">
+                      {String(detail.error.details.stderr_tail)}
+                    </pre>
+                  ) : null}
+                </Panel>
               ) : null}
 
               {detail.warnings.length > 0 ? (
-                <Section title="提示">
+                <Panel title="提示">
                   <ul className="space-y-1.5">
                     {detail.warnings.map((warning) => (
                       <li
                         key={`${warning.code}:${warning.message}`}
-                        className="flex items-start gap-2.5 text-[12.5px] leading-relaxed text-[var(--muted-2)]"
+                        className="flex items-start gap-2.5 text-body-sm leading-relaxed text-muted-foreground"
                       >
-                        <span className="dot dot--warn mt-1.5" />
+                        <Dot tone="warn" className="mt-1.5" />
                         <span className="min-w-0 break-all">{warning.message}</span>
                       </li>
                     ))}
                   </ul>
-                </Section>
+                </Panel>
               ) : null}
-
-              <Section title="日志">
-                <pre
-                  ref={logRef}
-                  onScroll={(event) => {
-                    const element = event.currentTarget;
-                    pinnedRef.current =
-                      element.scrollTop + element.clientHeight >= element.scrollHeight - 16;
-                  }}
-                  className="terminal h-56 overflow-auto px-3 py-2.5 whitespace-pre-wrap"
-                >
-                  {lines.length === 0 ? '（暂无输出）' : lines.join('\n')}
-                </pre>
-              </Section>
             </>
           ) : (
-            <div className="space-y-3">
-              <div className="h-3.5 w-2/5 animate-pulse rounded bg-[rgba(31,35,40,0.06)]" />
-              <div className="h-3 w-4/5 animate-pulse rounded bg-[rgba(31,35,40,0.06)]" />
-              <div className="h-3 w-3/5 animate-pulse rounded bg-[rgba(31,35,40,0.06)]" />
+            <div className="space-y-3" role="status" aria-busy="true" aria-label="任务载入中">
+              <Skeleton className="h-3.5 w-2/5" />
+              <Skeleton className="h-3 w-4/5" />
+              <Skeleton className="h-3 w-3/5" />
             </div>
           )}
         </div>
+        {detail ? (
+          <aside className="min-w-0 xl:sticky xl:top-20">
+            <Panel
+              title="日志"
+              description={
+                logMode === 'key'
+                  ? `关键节点 · 已省略 ${lines.length - visibleLines.length} 行`
+                  : `全部输出 · ${lines.length} 行`
+              }
+              actions={
+                <ToggleGroup
+                  type="single"
+                  value={logMode}
+                  onValueChange={(value) => {
+                    if (value === 'key' || value === 'all') {
+                      setLogMode(value);
+                    }
+                  }}
+                  variant="outline"
+                  size="sm"
+                  spacing={0}
+                  className="w-[120px]"
+                  aria-label="日志范围"
+                >
+                  <ToggleGroupItem value="key" className="flex-1 px-2 text-meta">
+                    关键
+                  </ToggleGroupItem>
+                  <ToggleGroupItem value="all" className="flex-1 px-2 text-meta">
+                    全部
+                  </ToggleGroupItem>
+                </ToggleGroup>
+              }
+              bodyClassName="p-3"
+            >
+              <pre
+                ref={logRef}
+                onScroll={(event) => {
+                  const element = event.currentTarget;
+                  pinnedRef.current =
+                    element.scrollTop + element.clientHeight >= element.scrollHeight - 16;
+                }}
+                className="terminal h-[360px] overflow-auto rounded-lg px-3 py-2.5 whitespace-pre-wrap xl:h-[calc(100vh-15rem)]"
+              >
+                {lines.length === 0
+                  ? '（暂无输出）'
+                  : visibleLines.length === 0
+                    ? '（暂无关键节点，切换到“全部”查看原始输出）'
+                    : visibleLines.join('\n')}
+              </pre>
+            </Panel>
+          </aside>
+        ) : null}
       </div>
     </div>
   );
 }
 
-function Section({ title, children }: { title: string; children: ReactNode }) {
+const CHECK_LABEL: Record<VerifyCheck['name'], string> = {
+  encoder: '编码器',
+  pixel_format: '像素格式',
+  container: '容器',
+  faststart: '快速启动',
+  duration: '时长',
+  bytes: '写入字节',
+  size_ratio: '体积比',
+};
+
+function CheckMark({ ok }: { ok: boolean | null }) {
+  if (ok === null) {
+    return <span className="w-3 shrink-0 text-center text-muted-foreground">·</span>;
+  }
   return (
-    <section>
-      <h3 className="mb-2.5 flex items-center gap-2 text-[12.5px] font-medium text-[var(--muted-2)]">
-        <span className="h-px w-3 bg-[color:var(--line-strong)]" />
-        {title}
-      </h3>
-      {children}
-    </section>
+    <span
+      className={`w-3 shrink-0 text-center font-mono ${ok ? 'text-success' : 'text-destructive'}`}
+    >
+      {ok ? '✓' : '×'}
+    </span>
   );
 }
 
-function StatusPill({ status }: { status: TaskDetail['summary']['status'] }) {
+function formatBuild(build: TaskBuild): string {
+  const commit = build.commit ? `+${build.commit.slice(0, 7)}` : '';
+  const boot = build.boot_id ? ` · boot ${build.boot_id.slice(0, 8)}` : '';
+  return `${build.version}${commit}${boot}`;
+}
+
+function buildsDiffer(created: TaskBuild | null, runner: TaskBuild | null): boolean {
+  return (
+    created !== null &&
+    runner !== null &&
+    (created.version !== runner.version || created.commit !== runner.commit)
+  );
+}
+
+function StatusPill({
+  status,
+  phase,
+}: {
+  status: TaskDetail['summary']['status'];
+  phase: TaskDetail['summary']['phase'];
+}) {
   switch (status) {
     case 'done':
       return <Pill tone="ok">完成</Pill>;
     case 'failed':
       return <Pill tone="danger">失败</Pill>;
     case 'running':
-      return <Pill tone="live">运行中</Pill>;
+      return <Pill tone="live">{isFinishingPhase(phase) ? '收尾中' : '运行中'}</Pill>;
     case 'queued':
       return <Pill tone="idle">排队中</Pill>;
     case 'canceled':
@@ -769,9 +1034,9 @@ function StatusPill({ status }: { status: TaskDetail['summary']['status'] }) {
 
 function ReviewError({ error }: { error: ApiError }) {
   return (
-    <div className="mt-3 rounded-lg border border-[color:rgba(207,34,46,0.25)] bg-[rgba(207,34,46,0.06)] px-3 py-2.5">
-      <p className="text-[12.5px] font-medium text-[var(--danger)]">{error.message}</p>
-      <p className="mt-0.5 break-all text-[11.5px] leading-relaxed text-[var(--muted-2)]">
+    <div className="mt-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5">
+      <p className="text-body-sm font-medium text-destructive">{error.message}</p>
+      <p className="mt-0.5 break-all text-meta leading-relaxed text-muted-foreground">
         {error.hint}
       </p>
     </div>

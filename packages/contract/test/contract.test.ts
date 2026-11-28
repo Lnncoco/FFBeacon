@@ -4,7 +4,9 @@ import {
   COMMAND_SPECS,
   configSchema,
   DEFAULT_CONFIG,
+  type DoctorData,
   deriveTaskState,
+  doctorDataSchema,
   ENVELOPE_SCHEMA_VERSION,
   envelopeSchema,
   errorEnvelope,
@@ -21,12 +23,16 @@ import {
   probeDataSchema,
   probeRequestSchema,
   publicInfoSchema,
+  rawDataSchema,
+  rawRequestSchema,
   schemaDataSchema,
   serverFileSchema,
   type TaskSummary,
   taskDetailSchema,
   taskListDataSchema,
   taskSummarySchema,
+  verifyDataSchema,
+  waitDataSchema,
 } from '../src/index';
 
 describe('output envelope', () => {
@@ -96,6 +102,8 @@ describe('command registry', () => {
       'serve',
       'info',
       'schema',
+      'config',
+      'doctor',
       'probe',
       'status',
       'show',
@@ -104,6 +112,9 @@ describe('command registry', () => {
       'render',
       'cancel',
       'log',
+      'wait',
+      'verify',
+      'raw',
     ]);
   });
 
@@ -130,8 +141,46 @@ describe('command registry', () => {
     expect(getCommandSpec('info')?.rest).toEqual([
       { method: 'GET', path: '/api/info', human_only: false, token_only: false },
     ]);
+    expect(getCommandSpec('doctor')?.rest).toEqual([
+      { method: 'GET', path: '/api/doctor', human_only: false, token_only: false },
+    ]);
     // `schema` is a local command; a REST mirror would drift from the CLI.
     expect(getCommandSpec('schema')?.rest).toEqual([]);
+  });
+
+  test('doctor data carries one stable digest and per-encoder verification', () => {
+    const data: DoctorData = {
+      ffmpeg: { path: 'C:/ffmpeg/bin/ffmpeg.exe', version: '9.0' },
+      os: 'win32-x64',
+      capability_digest: 'a'.repeat(64),
+      verified_at: '2026-11-28T00:00:00.000Z',
+      expires_at: '2026-11-29T00:00:00.000Z',
+      cached: false,
+      hwaccels: ['cuda', 'qsv'],
+      encoders: [
+        {
+          name: 'h264_nvenc',
+          codec: 'h264',
+          hwaccel: 'nvenc',
+          present: true,
+          verified: false,
+          quality_option: '-cq',
+          quality_range: { min: 0, max: 51 },
+          speed_map: {
+            fastest: 'p1',
+            fast: 'p3',
+            medium: 'p4',
+            slow: 'p6',
+            slowest: 'p7',
+          },
+          containers: ['mp4', 'mkv'],
+          error: 'No NVENC capable devices found',
+        },
+      ],
+      filters: [{ name: 'scale', present: true }],
+    };
+    expect(doctorDataSchema.parse(data)).toEqual(data);
+    expect(doctorDataSchema.safeParse({ ...data, capability_digest: 'short' }).success).toBe(false);
   });
 
   test('schema data is self-describing and can be filtered', () => {
@@ -141,19 +190,25 @@ describe('command registry', () => {
       schema: ENVELOPE_SCHEMA_VERSION,
       params_contract: PARAMS_CONTRACT,
     });
-    expect(all?.commands).toHaveLength(11);
+    expect(all?.commands).toHaveLength(16);
     expect(all?.global_args.map((arg) => arg.name)).toEqual(['json']);
 
     const one = buildSchemaData('info');
     expect(one?.commands.map((spec) => spec.name)).toEqual(['info']);
-    expect(buildSchemaData('doctor')).toBeNull();
+    expect(buildSchemaData('made_up')).toBeNull();
+
+    // The schema spelling must be the flag commander actually accepts; a pinned
+    // `flag` (`--argv`) must not be re-derived from the snake_case identifier.
+    const raw = buildSchemaData('raw')?.commands[0];
+    expect(raw?.args.find((arg) => arg.name === 'argv_json')?.flag).toBe('--argv');
   });
 });
 
 describe('public vs full /api/info payloads', () => {
   test('public info carries identity without local paths', () => {
     const publicInfo = {
-      version: '0.1.0-phase0',
+      version: '0.2.0',
+      commit: 'e2205f4',
       schema: ENVELOPE_SCHEMA_VERSION,
       params_contract: PARAMS_CONTRACT,
       server: {
@@ -176,7 +231,8 @@ describe('public vs full /api/info payloads', () => {
 
   test('full info adds seq, paths and the ffmpeg probe path', () => {
     const fullInfo = {
-      version: '0.1.0-phase0',
+      version: '0.2.0',
+      commit: 'e2205f4',
       schema: ENVELOPE_SCHEMA_VERSION,
       params_contract: PARAMS_CONTRACT,
       seq: 7,
@@ -213,7 +269,7 @@ describe('config and server.json shapes', () => {
       pid: 1234,
       boot_id: 'boot',
       started_at: '2026-11-19T00:00:00.000Z',
-      version: '0.1.0-phase0',
+      version: '0.2.0',
       params_contract: 1,
     };
     expect(serverFileSchema.parse(file)).toEqual(file);
@@ -256,6 +312,7 @@ function sampleSummary(overrides: Record<string, unknown> = {}) {
     seq: 12,
     kind: 'trial',
     status: 'running',
+    attempt: 1,
     terminal: false,
     next_action: 'wait',
     group_id: 'g_1',
@@ -365,6 +422,7 @@ describe('task read model (interface.md §4.7)', () => {
       params: null,
       params_hash: null,
       params_contract: null,
+      build: { created: null, runner: null },
       compiled: null,
       argv: [],
       metrics: null,
@@ -395,6 +453,10 @@ describe('task read model (interface.md §4.7)', () => {
       params: { video: { codec: 'h264' } },
       params_hash: 'hash',
       params_contract: 1,
+      build: {
+        created: { version: '0.2.0', commit: 'e2205f4', boot_id: 'boot-1' },
+        runner: { version: '0.2.0', commit: 'e2205f4', boot_id: 'boot-2' },
+      },
       compiled: {
         encoder: 'libx264',
         quality_option: '-crf',
@@ -472,6 +534,93 @@ describe('fs browser shape (interface.md §5.5)', () => {
     expect(fsDataSchema.safeParse({ ...data, truncated: undefined }).success).toBe(false);
     expect(
       fsDataSchema.safeParse({ ...data, entries: [{ ...data.entries[0], mode: 'x' }] }).success,
+    ).toBe(false);
+  });
+});
+
+describe('wait / raw / verify contracts', () => {
+  test('wait is CLI-only and reports pending_review, timeout and elapsed time', () => {
+    const wait = getCommandSpec('wait');
+    expect(wait?.rest).toEqual([]);
+    expect(wait?.args.map((arg) => arg.name)).toEqual(['id', 'timeout', 'interval']);
+
+    const data = {
+      pending_review: false,
+      timed_out: true,
+      waited_ms: 4000,
+      tasks: [sampleSummary({ status: 'done', terminal: true, next_action: null })],
+    };
+    expect(waitDataSchema.parse(data)).toEqual(data);
+    expect(waitDataSchema.safeParse({ ...data, waited_ms: -1 }).success).toBe(false);
+  });
+
+  test('raw is dangerous and Bearer-only, with exactly one argv source', () => {
+    const raw = getCommandSpec('raw');
+    expect(raw?.dangerous).toBe(true);
+    expect(raw?.token_only).toBe(true);
+    expect(raw?.executes).toBe(true);
+    expect(raw?.rest).toEqual([
+      { method: 'POST', path: '/api/raw', human_only: false, token_only: true },
+    ]);
+
+    expect(rawRequestSchema.parse({ argv: ['-version'] })).toMatchObject({
+      argv: ['-version'],
+      dry_run: false,
+      timeout: 600,
+    });
+    expect(rawRequestSchema.safeParse({ from_task: 't_1', tool: 'ffprobe' }).success).toBe(false);
+    expect(rawRequestSchema.safeParse({ argv: ['-version'], from_task: 't_1' }).success).toBe(
+      false,
+    );
+    expect(rawRequestSchema.safeParse({}).success).toBe(false);
+    expect(rawRequestSchema.safeParse({ argv: [] }).success).toBe(false);
+    expect(rawRequestSchema.safeParse({ argv: ['x'], timeout: 0 }).success).toBe(false);
+
+    const data = {
+      raw_id: 'raw_1',
+      tool: 'ffmpeg' as const,
+      argv: ['-version'],
+      dry_run: false,
+      exit_code: 0,
+      duration_ms: 12,
+      timed_out: false,
+      log_path: 'C:/data/logs/raw/raw_1.log',
+      from_task: null,
+      stderr_tail: '',
+    };
+    expect(rawDataSchema.parse(data)).toEqual(data);
+    expect(rawDataSchema.safeParse({ ...data, exit_code: null }).success).toBe(true);
+    expect(rawDataSchema.safeParse({ ...data, guessed: true }).success).toBe(false);
+  });
+
+  test('verify exposes a read-only GET and never invents a pass', () => {
+    const verify = getCommandSpec('verify');
+    expect(verify?.writes).toBe(false);
+    expect(verify?.executes).toBe(false);
+    expect(verify?.rest).toEqual([
+      { method: 'GET', path: '/api/tasks/:id/verify', human_only: false, token_only: false },
+    ]);
+
+    const data = {
+      task_id: 't_1',
+      output_path: 'C:/v/out.mp4',
+      file_bytes: 100,
+      source_bytes: 200,
+      size_ratio: 0.5,
+      passed: false,
+      checks: [
+        { name: 'encoder' as const, ok: null, expected: null, actual: 'h264' },
+        {
+          name: 'faststart' as const,
+          ok: false,
+          expected: 'moov before mdat',
+          actual: 'mdat before moov',
+        },
+      ],
+    };
+    expect(verifyDataSchema.parse(data)).toEqual(data);
+    expect(
+      verifyDataSchema.safeParse({ ...data, checks: [{ name: 'made_up', ok: true }] }).success,
     ).toBe(false);
   });
 });

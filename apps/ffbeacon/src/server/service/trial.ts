@@ -8,6 +8,7 @@ import {
   type FfmpegInfo,
   PARAMS_CONTRACT,
   type ParamsInput,
+  type TaskBuild,
   type TrialPreviewData,
   type TrialPreviewItem,
   type TrialRequest,
@@ -15,7 +16,8 @@ import {
   type TrialTaskResult,
   taskStatusSchema,
 } from '@ffbeacon/contract';
-import { compileTrial } from '@ffbeacon/ffmpeg';
+import { type CapabilitySnapshot, compileTrial } from '@ffbeacon/ffmpeg';
+import { currentBuild } from '../build';
 import { bumpSeq, withWriteTx } from '../db';
 import { AppError } from '../errors';
 import { dataPaths } from '../paths';
@@ -45,6 +47,10 @@ export interface TrialRuntime {
   now?: () => number;
   /** Test seam: overrides the free-space probe. */
   freeBytes?: number;
+  /** Verified ffmpeg snapshot; null when doctor has not run for this build. */
+  capabilities?: CapabilitySnapshot | null;
+  /** The build compiling this task; stored with the plan for postmortems. */
+  build?: TaskBuild;
 }
 
 export function trialOutputPath(dataDir: string, taskId: string, container: string): string {
@@ -168,7 +174,7 @@ export async function createTrials(
       outputPath,
       ffmpegPath,
       ffmpegVersion: runtime.ffmpeg.version,
-      capabilityDigest: null,
+      capabilities: runtime.capabilities ?? null,
     });
     if (!compiled.ok) {
       throw new AppError(
@@ -187,7 +193,7 @@ export async function createTrials(
         params_hash: paramsHash,
         params_contract: PARAMS_CONTRACT,
         ffmpeg_version: runtime.ffmpeg.version,
-        capability_digest: null,
+        capability_digest: compiled.compiled.capability_digest,
         measure_ctx: measureContextOf(params, compiled.compiled.filters),
       });
       if (reused) {
@@ -224,6 +230,7 @@ export async function createTrials(
         capability_digest: compiled.compiled.capability_digest,
         duration_ms: compiled.duration_ms,
         warnings: compiled.warnings,
+        build: runtime.build ?? currentBuild(),
       }),
       warningsJson: JSON.stringify(compiled.warnings),
       outputPath,
@@ -328,7 +335,7 @@ export async function previewTrials(
       outputPath,
       ffmpegPath,
       ffmpegVersion: runtime.ffmpeg.version,
-      capabilityDigest: null,
+      capabilities: runtime.capabilities ?? null,
     });
     if (!compiled.ok) {
       throw new AppError(

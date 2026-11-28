@@ -9,17 +9,22 @@ import {
 import { CommanderError } from 'commander';
 import {
   cancelAction,
+  configAction,
+  doctorAction,
   fail,
   infoAction,
   logAction,
   presetsAction,
   probeAction,
+  rawAction,
   renderAction,
   schemaAction,
   serveAction,
   showAction,
   statusAction,
   trialAction,
+  verifyAction,
+  waitAction,
 } from './cli/actions';
 import { buildProgram, runAction } from './cli/commander';
 import { isJsonOutput } from './output';
@@ -28,16 +33,21 @@ const USAGE_HINT = 'Run `ffbeacon --help` to list commands, or `ffbeacon schema`
 
 const actions = {
   cancel: cancelAction,
+  config: configAction,
+  doctor: doctorAction,
   info: infoAction,
   log: logAction,
   presets: presetsAction,
   probe: probeAction,
+  raw: rawAction,
   render: renderAction,
   schema: schemaAction,
   serve: serveAction,
   show: showAction,
   status: statusAction,
   trial: trialAction,
+  verify: verifyAction,
+  wait: waitAction,
 };
 
 const program = buildProgram(actions);

@@ -1,28 +1,36 @@
-# 文档地图
+# FFBeacon 文档
 
-当前文档与历史记录分开，避免实现时被旧方案干扰。
+AI 与人类共用的本地 FFmpeg 控制塔。AI 通过 JSON CLI 探测源、跑试编码、调参数；人只在网页上查看、审查、确认。
 
-## 当前文档（以此为准）
+## 文档集
 
-| 我想…                 | 读这个                                                     |
-| --------------------- | ---------------------------------------------------------- |
-| 了解产品与当前设计    | [design.md](design.md)                                     |
-| 调用接口 / 实现服务端 | [interface.md](interface.md)                               |
-| 理解 FFmpeg 机制      | [knowledge/ffmpeg-model.md](knowledge/ffmpeg-model.md)     |
-| 查编码器参数映射      | [knowledge/encoder-matrix.md](knowledge/encoder-matrix.md) |
-| 查权威资料入口        | [knowledge/sources.md](knowledge/sources.md)               |
+| 文件                   | 回答什么                                           | 权威性           |
+| ---------------------- | -------------------------------------------------- | ---------------- |
+| [design.md](design.md) | 产品是什么、范围多大、为什么这样设计、代码怎么布局 | 范围与理由       |
+| [spec.md](spec.md)     | 字段、状态、命令、端点、错误码、执行规则           | **唯一规范契约** |
+| [ffmpeg.md](ffmpeg.md) | ffmpeg 机制、编码器映射、HDR tonemap、指标语义     | 机制参考         |
+| [plan.md](plan.md)     | 哪些能力已实现、下一步做什么                       | 实现状态         |
 
-## 历史与过程（默认不看）
+## 权威规则
 
-| 内容                | 位置                                                                       |
-| ------------------- | -------------------------------------------------------------------------- |
-| 决策原因            | [decisions/README.md](decisions/README.md)                                 |
-| 早期被取代的方案    | [archive/README.md](archive/README.md)                                     |
-| 2026-11-19 评审记录 | [reviews/2026-11-19-design-review.md](reviews/2026-11-19-design-review.md) |
+1. **每个事实只有一个定义处。** 字段、状态、端点、错误码只在 `spec.md` 出现；`design.md` 引用它，不复制。
+2. **`spec.md` 描述目标契约，`plan.md` 描述实现状态。** 规范里不写“未实现”，计划里不改契约。
+3. **`ffmpeg.md` 只解释机制。** 参数值、能力范围以本机 `doctor` 实测为准。
+4. **没有历史层。** 被取代的结论直接删除，追溯用 git 历史。
+5. **改契约先改 `spec.md`，再改代码与测试。**
 
-## 约定
+## 阅读路径
 
-- **契约与范围以两处为准**：`design.md`（设计与范围）与 `interface.md`（契约）；`knowledge/` 只解释机制与映射，不另立结论。
-- 当前文档不引用 ADR、归档或评审记录；历史只在"历史与过程"入口里追溯。
-- ADR 记录当时的决策与依据；当前结论以 `design.md` / `interface.md` 为准。
-- 归档目录不再维护，只用于追溯。
+- **第一次了解产品**：`design.md` §1–§2 → `spec.md` §1。
+- **调用 CLI / 写客户端**：`spec.md` §1、§5、§7。
+- **实现服务端**：`spec.md` 全文 → `design.md` §5 代码布局。
+- **排查编码结果**：`ffmpeg.md` → `spec.md` §6。
+- **看进度 / 决定下一步**：`plan.md`。
+
+## 术语
+
+- **trial**：试编码，临时产物，免确认。
+- **render**：交付任务，先成草稿，人工确认后执行。
+- **media**：一次 probe 得到的源文件事实。
+- **group**：同一源、同一轮比较的 trial 与派生 render。
+- **capability**：本机 ffmpeg 实测能力（编码器、滤镜、硬件加速），由 `doctor` 产生。

@@ -38,7 +38,7 @@ function serverFile(overrides: Partial<ServerFile> = {}): ServerFile {
     pid: 4242,
     boot_id: 'boot-live',
     started_at: '2026-11-19T00:00:00.000Z',
-    version: '0.1.0-phase0',
+    version: '0.2.0',
     params_contract: 1,
     ...overrides,
   });
@@ -46,7 +46,7 @@ function serverFile(overrides: Partial<ServerFile> = {}): ServerFile {
 
 function publicInfo(overrides: { pid?: number; bootId?: string } = {}): PublicInfoData {
   return publicInfoSchema.parse({
-    version: '0.1.0-phase0',
+    version: '0.2.0',
     schema: 1,
     params_contract: 1,
     server: {

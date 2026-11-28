@@ -57,7 +57,8 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
   const db = openDatabase(join(dbDir, 'ffbeacon.db'));
 
   const ctx: ServerContext = {
-    version: '0.1.0-phase0',
+    version: '0.2.0',
+    commit: 'test-commit',
     bootId: 'boot-api-test',
     startedAt: Date.now() - 5000,
     pid: 4243,
@@ -72,7 +73,7 @@ export function makeHarness(options: HarnessOptions = {}): Harness {
     homeDir: options.homeDir,
     deps: options.deps,
     events: options.events,
-    execution: DEFAULT_CONFIG.execution,
+    execution: structuredClone(DEFAULT_CONFIG.execution),
     documents: DEFAULT_CONFIG.documents,
   };
 

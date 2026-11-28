@@ -11,6 +11,18 @@
  * app validates the values against the contract before calling in.
  */
 
+import {
+  bitrateFlags,
+  type CapabilitySnapshot,
+  CONTAINER_VIDEO_CODECS,
+  type Container,
+  ENCODER_CATALOG,
+  encoderCandidate,
+  qualityFlags,
+  type VideoCodec,
+  type VideoSpeed,
+} from './capabilities';
+
 export const COMPILER_VERSION = 1;
 
 export interface CompileFacts {
@@ -38,11 +50,8 @@ export interface CompileFacts {
   subtitle_count: number;
 }
 
-export type VideoCodec = 'h264' | 'hevc' | 'av1' | 'vp9';
-export type VideoSpeed = 'fastest' | 'fast' | 'medium' | 'slow' | 'slowest';
 export type VideoResolution = 'source' | '720p' | '1080p' | '1440p' | '2160p';
 export type PixelFormat = 'yuv420p' | 'yuv420p10le';
-export type Container = 'mp4' | 'mkv' | 'webm';
 
 export interface CompileParams {
   video: {
@@ -95,7 +104,12 @@ export interface CompiledView {
 }
 
 export interface CompileError {
-  code: 'parameter_invalid' | 'hdr_unsupported' | 'container_incompatible' | 'encoder_missing';
+  code:
+    | 'parameter_invalid'
+    | 'hdr_unsupported'
+    | 'container_incompatible'
+    | 'encoder_missing'
+    | 'filter_missing';
   message: string;
   hint: string;
   details: Record<string, unknown>;
@@ -110,7 +124,8 @@ export interface CompileInput {
   outputPath: string;
   ffmpegPath: string;
   ffmpegVersion: string | null;
-  capabilityDigest?: string | null;
+  /** Verified `doctor` snapshot; absent for unit tests and uncached runtimes. */
+  capabilities?: CapabilitySnapshot | null;
 }
 
 export type CompileResult =
@@ -124,68 +139,6 @@ export type CompileResult =
     }
   | { ok: false; error: CompileError };
 
-interface EncoderPlan {
-  name: string;
-  speedOption: string;
-  speed: Record<VideoSpeed, string>;
-  /** Constant-quality extras appended before the quality value. */
-  qualityExtras: string[];
-}
-
-/**
- * Encoder names and option names were verified against ffmpeg 9
- * (`ffmpeg -h encoder=<name>`): libsvtav1 accepts `-crf` (0-63) and an integer
- * `-preset` (0-13); libvpx-vp9 accepts `-crf`, `-b:v 0`, `-row-mt` and
- * `-cpu-used`.
- */
-const ENCODERS: Record<VideoCodec, EncoderPlan> = {
-  h264: {
-    name: 'libx264',
-    speedOption: '-preset',
-    speed: {
-      fastest: 'ultrafast',
-      fast: 'veryfast',
-      medium: 'medium',
-      slow: 'slow',
-      slowest: 'veryslow',
-    },
-    qualityExtras: [],
-  },
-  hevc: {
-    name: 'libx265',
-    speedOption: '-preset',
-    speed: {
-      fastest: 'ultrafast',
-      fast: 'fast',
-      medium: 'medium',
-      slow: 'slow',
-      slowest: 'veryslow',
-    },
-    qualityExtras: [],
-  },
-  av1: {
-    name: 'libsvtav1',
-    speedOption: '-preset',
-    speed: { fastest: '12', fast: '10', medium: '8', slow: '6', slowest: '4' },
-    qualityExtras: [],
-  },
-  vp9: {
-    name: 'libvpx-vp9',
-    speedOption: '-cpu-used',
-    speed: { fastest: '8', fast: '6', medium: '4', slow: '2', slowest: '0' },
-    // Without `-b:v 0` VP9 treats `-crf` as an upper bound, not constant quality.
-    qualityExtras: ['-b:v', '0', '-row-mt', '1'],
-  },
-};
-
-const VP9_DEADLINE: Record<VideoSpeed, string> = {
-  fastest: 'realtime',
-  fast: 'good',
-  medium: 'good',
-  slow: 'good',
-  slowest: 'best',
-};
-
 const AUDIO_ENCODER: Record<'aac' | 'opus', string> = {
   aac: 'aac',
   opus: 'libopus',
@@ -196,12 +149,6 @@ const RESOLUTION_SHORT_SIDE: Record<Exclude<VideoResolution, 'source'>, number> 
   '1080p': 1080,
   '1440p': 1440,
   '2160p': 2160,
-};
-
-const CONTAINER_VIDEO_CODECS: Record<Container, readonly VideoCodec[]> = {
-  mp4: ['h264', 'hevc', 'av1'],
-  mkv: ['h264', 'hevc', 'av1', 'vp9'],
-  webm: ['vp9', 'av1'],
 };
 
 const CONTAINER_AUDIO_COPY_CODECS: Record<Container, readonly string[]> = {
@@ -259,14 +206,44 @@ export function compileTrial(input: CompileInput): CompileResult {
     };
   }
 
-  if (params.video.hwaccel !== 'none') {
+  const capabilities = input.capabilities ?? null;
+  const candidate = encoderCandidate(params.video.codec, params.video.hwaccel);
+  if (!candidate) {
+    const implementsHwaccel =
+      params.video.hwaccel !== 'none' &&
+      ENCODER_CATALOG.some((row) => row.hwaccel === params.video.hwaccel);
     return {
       ok: false,
       error: {
-        code: 'parameter_invalid',
-        message: 'Hardware encoding is not available in this version.',
-        hint: 'Use video.hwaccel "none" until the doctor capability check verifies a hardware encoder.',
-        details: { fields: [{ field: 'video.hwaccel', reason: 'hardware_not_available' }] },
+        code: 'encoder_missing',
+        message:
+          params.video.hwaccel !== 'none' && !implementsHwaccel
+            ? `This FFBeacon build does not implement ${params.video.hwaccel} encoding yet.`
+            : 'No encoder in this build matches the selected codec and hardware.',
+        hint:
+          params.video.hwaccel !== 'none' && !implementsHwaccel
+            ? 'Choose video.hwaccel "none" to use the software encoder for this codec.'
+            : 'Choose video.hwaccel "none", or run `ffbeacon doctor` to see what this ffmpeg supports.',
+        details: { video_codec: params.video.codec, hwaccel: params.video.hwaccel },
+      },
+    };
+  }
+  // Only hardware is gated: a failed software verification must not lock the
+  // software path for the cache TTL (design.md "capability" row).
+  const encoderVerified = capabilities?.encoders[candidate.name] === true;
+  if (!encoderVerified && params.video.hwaccel !== 'none') {
+    return {
+      ok: false,
+      error: {
+        code: 'encoder_missing',
+        message: `The ${candidate.name} hardware encoder is not verified for this ffmpeg.`,
+        hint: 'Run `ffbeacon doctor --refresh` and check the encoder row before using it.',
+        details: {
+          encoder: candidate.name,
+          hwaccel: params.video.hwaccel,
+          verified: false,
+          capability_digest: capabilities?.digest ?? null,
+        },
       },
     };
   }
@@ -387,6 +364,26 @@ export function compileTrial(input: CompileInput): CompileResult {
     filters.push(`fps=${formatNumber(fps)}`);
   }
 
+  if (capabilities !== null) {
+    for (const filter of filters) {
+      const name = filter.split('=')[0] ?? filter;
+      if (capabilities.filters[name] === false) {
+        return {
+          ok: false,
+          error: {
+            code: 'filter_missing',
+            message: `The ${name} filter is missing from this ffmpeg build.`,
+            hint: 'Install a full ffmpeg build, then run `ffbeacon doctor --refresh`.',
+            details: {
+              filter: name,
+              capability_digest: capabilities.digest,
+            },
+          },
+        };
+      }
+    }
+  }
+
   // --- Pixel format -------------------------------------------------------
   if (
     params.video.pixel_format === 'yuv420p' &&
@@ -422,29 +419,30 @@ export function compileTrial(input: CompileInput): CompileResult {
   }
 
   // --- Codec flags --------------------------------------------------------
-  const plan = ENCODERS[params.video.codec];
+  const plan = candidate;
   const quality = params.video.quality;
   const bitrate = params.video.bitrate;
   const derived: string[] = [];
   const codecFlags: string[] = [];
+  let qualityOption: string | null = null;
 
   if (quality !== null) {
-    codecFlags.push('-crf', String(quality));
-    for (const extra of plan.qualityExtras) {
-      codecFlags.push(extra);
-      derived.push(extra);
-    }
+    qualityOption = plan.qualityOption;
+    const built = qualityFlags(plan, quality);
+    codecFlags.push(...built.flags);
+    derived.push(...built.derived);
   } else if (bitrate !== null) {
-    codecFlags.push('-b:v', String(bitrate));
-    derived.push('-b:v', String(bitrate));
+    const built = bitrateFlags(plan, bitrate);
+    codecFlags.push(...built);
+    derived.push(...built);
   }
 
   const speedValue = plan.speed[params.video.speed];
   codecFlags.push(plan.speedOption, speedValue);
-  if (params.video.codec === 'vp9') {
-    const deadline = ['-deadline', VP9_DEADLINE[params.video.speed]];
-    codecFlags.push(...deadline);
-    derived.push(...deadline);
+  const speedExtras = plan.speedExtras?.[params.video.speed];
+  if (speedExtras !== undefined) {
+    codecFlags.push(...speedExtras);
+    derived.push(...speedExtras);
   }
 
   const advancedFlags = advancedToFlags(params.video.advanced);
@@ -514,7 +512,7 @@ export function compileTrial(input: CompileInput): CompileResult {
 
   const compiled: CompiledView = {
     encoder: plan.name,
-    quality_option: quality !== null ? '-crf' : null,
+    quality_option: qualityOption,
     quality_value: quality,
     speed_option: plan.speedOption,
     speed_value: speedValue,
@@ -524,7 +522,7 @@ export function compileTrial(input: CompileInput): CompileResult {
     compiler_version: COMPILER_VERSION,
     ffmpeg_path: input.ffmpegPath,
     ffmpeg_version: input.ffmpegVersion,
-    capability_digest: input.capabilityDigest ?? null,
+    capability_digest: capabilities?.digest ?? null,
   };
 
   return { ok: true, argv, compiled, warnings, duration_ms: durationMs };

@@ -5,8 +5,27 @@ import {
   type MediaFacts,
   type ProbeData,
 } from '@ffbeacon/contract';
+import { FolderOpen, Loader2Icon, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { type ApiError, fetchFs, mediaFileUrl, mediaThumbnailUrl, toApiError } from '../lib/api';
 import { type DropPayload, type DroppedPath, parseDroppedPath } from '../lib/droppedPath';
 import {
@@ -16,7 +35,7 @@ import {
   rememberSource,
 } from '../lib/recentSources';
 import { type MediaItem, type MediaState, mediaProgress } from '../lib/useMediaProbe';
-import { BeaconMark, Card, Pill } from './ui';
+import { BeaconMark, Dot, Panel, Pill } from './ui';
 
 interface SourcePanelProps {
   media: MediaState;
@@ -95,8 +114,6 @@ export function SourcePanel({ media, onProbe }: SourcePanelProps) {
     onProbe(next, refresh);
   };
 
-  const subtitle = sourceSubtitle(media, probing);
-
   const resetDrag = (): void => {
     dragDepth.current = 0;
     setDragActive(false);
@@ -140,52 +157,47 @@ export function SourcePanel({ media, onProbe }: SourcePanelProps) {
         });
       }}
     >
-      <Card
-        index="01"
-        label="SOURCE"
-        title="源文件"
-        subtitle={subtitle}
+      <Panel
         id="source"
-        className="flex h-full flex-col"
-        bodyClassName="flex flex-1 flex-col"
+        title="源文件"
+        description="视频文件、文件夹或 UNC 共享路径"
+        actions={<SourceStatus media={media} />}
+        bodyClassName="flex flex-col gap-3"
       >
         <div className="flex gap-2">
-          <div className="relative min-w-0 flex-1">
-            <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 font-mono text-[11px] text-[var(--faint)]">
-              ▸
-            </span>
-            <input
-              value={path}
-              onChange={(event) => {
-                setPath(event.target.value);
-                setDropMessage(null);
-              }}
-              spellCheck={false}
-              aria-label="源文件或文件夹路径"
-              placeholder="粘贴或拖入文件/文件夹路径，支持 \\server\share"
-              className="input-field h-10 pl-7"
-              onKeyDown={(event) => {
-                if (event.key === 'Enter' && canProbe) {
-                  probe();
-                }
-              }}
-            />
-          </div>
+          <Input
+            value={path}
+            onChange={(event) => {
+              setPath(event.target.value);
+              setDropMessage(null);
+            }}
+            spellCheck={false}
+            aria-label="源文件或文件夹路径"
+            placeholder="粘贴路径，或从资源管理器拖入"
+            className="h-9 min-w-0 flex-1 font-mono text-meta"
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && canProbe) {
+                probe();
+              }
+            }}
+          />
           <Button
             variant="outline"
             size="sm"
-            className="h-10 shrink-0 px-3.5 text-[13px]"
+            className="h-9 shrink-0 gap-1.5 px-3"
             onClick={() => setPickerOpen(true)}
           >
-            选择
+            <FolderOpen />
+            浏览
           </Button>
           <Button
-            variant={mediaReady || media.status === 'batch' ? 'outline' : 'default'}
+            variant={reprobing ? 'outline' : 'default'}
             size="sm"
-            className="h-10 shrink-0 px-4 text-[13px]"
+            className="h-9 shrink-0 gap-1.5 px-3"
             disabled={!canProbe}
             onClick={probe}
           >
+            {probing ? <Loader2Icon className="animate-spin" /> : <RefreshCw />}
             {probing ? '探测中…' : reprobing ? '重新探测' : '探测'}
           </Button>
         </div>
@@ -193,13 +205,13 @@ export function SourcePanel({ media, onProbe }: SourcePanelProps) {
         {dropMessage ? (
           <div
             role="status"
-            className="mt-2 flex items-start justify-between gap-3 rounded-lg border border-[color:var(--line-strong)] bg-[color:var(--subtle)] px-3 py-2"
+            className="flex items-start justify-between gap-3 rounded-lg border bg-muted/50 px-3 py-2"
           >
-            <p className="text-[12px] leading-relaxed text-[var(--muted-2)]">{dropMessage}</p>
+            <p className="text-meta leading-relaxed text-muted-foreground">{dropMessage}</p>
             <button
               type="button"
               aria-label="关闭提示"
-              className="shrink-0 text-[14px] leading-none text-[var(--faint)] hover:text-[var(--fg)]"
+              className="shrink-0 text-body leading-none text-muted-foreground hover:text-foreground"
               onClick={() => setDropMessage(null)}
             >
               ×
@@ -208,15 +220,15 @@ export function SourcePanel({ media, onProbe }: SourcePanelProps) {
         ) : null}
 
         {recent.length > 0 && (media.status === 'empty' || media.status === 'error') ? (
-          <div className="mt-2 flex min-w-0 items-center gap-2">
-            <span className="micro shrink-0">RECENT</span>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 text-2xs text-muted-foreground">最近</span>
             <div className="flex min-w-0 gap-1.5 overflow-x-auto pb-0.5">
               {recent.map((entry) => (
                 <button
                   key={entry}
                   type="button"
                   title={entry}
-                  className="max-w-[260px] shrink-0 truncate rounded-md border border-[color:var(--line)] bg-[color:var(--subtle)] px-2 py-1 font-mono text-[11px] text-[var(--muted-2)] transition-colors hover:border-[color:var(--signal-line)] hover:text-[var(--signal-text)]"
+                  className="max-w-[240px] shrink-0 truncate rounded-md border bg-muted/40 px-2 py-1 font-mono text-2xs text-muted-foreground transition-colors hover:border-brand/40 hover:text-brand"
                   onClick={() => {
                     setPath(entry);
                     setDropMessage(null);
@@ -247,63 +259,77 @@ export function SourcePanel({ media, onProbe }: SourcePanelProps) {
         ) : null}
 
         {media.status === 'error' ? (
-          <div className="mt-3 flex items-start gap-3 rounded-xl border border-[color:rgba(207,34,46,0.25)] bg-[rgba(207,34,46,0.06)] px-4 py-3">
-            <span className="dot dot--danger mt-1.5" />
-            <div className="min-w-0">
-              <p className="break-all text-[13px] font-medium text-[var(--danger)]">
-                {media.error.message}
-              </p>
-              <p className="mt-0.5 break-all text-[12px] leading-relaxed text-[var(--muted-2)]">
-                {media.error.hint}
-              </p>
-            </div>
-          </div>
+          <Alert variant="destructive">
+            <AlertTitle className="break-all">{media.error.message}</AlertTitle>
+            <AlertDescription className="break-all">{media.error.hint}</AlertDescription>
+          </Alert>
         ) : null}
 
-        <div className="mt-3.5 flex flex-1 flex-col">
+        <div>
           {media.status === 'ready' ? (
             <MediaFactsView media={media.data} />
           ) : media.status === 'batch' ? (
             <BatchMediaView media={media} />
           ) : media.status === 'error' ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-[color:var(--line-strong)] bg-[color:var(--subtle)] px-6 py-10 text-center">
-              <span className="dot dot--danger" />
-              <p className="text-[14px] font-medium text-[var(--muted-2)]">没有信号</p>
-              <p className="max-w-[360px] text-[12.5px] leading-relaxed text-[var(--faint)]">
-                修正路径后重新探测；文件需存在且可读，文件夹下需要有视频文件。网络共享需先能通过系统凭据访问。
-              </p>
-            </div>
+            <EmptyNote
+              tone="danger"
+              title="没有信号"
+              hint="修正路径后重新探测。文件需存在且可读；文件夹下需要有视频；网络共享需先能通过系统凭据访问。"
+            />
           ) : probing ? (
-            <div className="flex flex-1 items-center justify-center rounded-xl border border-[color:var(--line)] bg-[color:var(--subtle)] py-10">
+            <div className="grid min-h-[168px] place-items-center rounded-lg border border-dashed bg-muted/30 py-8">
               <BeaconMark compact label="正在读取媒体信息" hint={media.path} />
             </div>
           ) : (
             <button
               type="button"
               onClick={() => setPickerOpen(true)}
-              className="flex w-full flex-1 flex-col items-center justify-center gap-4 rounded-xl border border-dashed border-[color:var(--line-strong)] bg-[color:var(--subtle)] px-6 py-10 text-center transition-colors hover:border-[color:var(--signal-line)] hover:bg-[color:var(--signal-soft)]"
+              className="flex min-h-[168px] w-full flex-col items-center justify-center gap-3 rounded-lg border border-dashed bg-muted/30 px-6 py-8 text-center transition-colors hover:border-brand/40 hover:bg-brand/5"
             >
-              <BeaconMark
-                label="还没有源文件"
-                hint="点击这里浏览本地或网络位置，也可以把文件/文件夹的路径文本拖到面板任意处。选文件夹会探测其中所有视频，参数一次应用到全部文件。"
-              />
+              <BeaconMark compact label="还没有源文件" />
+              <span className="max-w-[360px] text-body-sm leading-relaxed text-muted-foreground">
+                拖入路径文本，或从「浏览」选择。选文件夹会探测当前层的全部视频。
+              </span>
             </button>
           )}
         </div>
-      </Card>
+      </Panel>
 
       {dragActive ? (
-        <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center rounded-[10px] border-2 border-dashed border-[color:var(--signal)] bg-[rgba(221,244,255,0.86)]">
-          <div className="px-6 text-center">
-            <p className="text-[14px] font-semibold text-[var(--signal-text)]">松开以读取路径</p>
-            <p className="mt-1 text-[12px] leading-relaxed text-[var(--muted-2)]">
-              支持本地、映射盘和 UNC 共享（\\server\share）
-            </p>
-          </div>
+        <div className="pointer-events-none absolute inset-0 z-30 grid place-items-center rounded-xl border-2 border-dashed border-brand bg-background/85">
+          <p className="text-body font-semibold text-brand">松开以读取路径</p>
         </div>
       ) : null}
     </section>
   );
+}
+
+function SourceStatus({ media }: { media: MediaState }) {
+  if (media.status === 'probing') {
+    return <Pill tone="live">探测中</Pill>;
+  }
+  if (media.status === 'ready') {
+    return <Pill tone="ok">{media.data.cached ? '缓存命中' : '已探测'}</Pill>;
+  }
+  if (media.status === 'batch') {
+    const progress = mediaProgress(media);
+    if (progress.pending > 0) {
+      return (
+        <Pill tone="live">
+          探测 {progress.ready + progress.failed}/{progress.total}
+        </Pill>
+      );
+    }
+    return progress.failed > 0 ? (
+      <Pill tone="warn">{progress.failed} 个失败</Pill>
+    ) : (
+      <Pill tone="ok">{progress.total} 个视频</Pill>
+    );
+  }
+  if (media.status === 'error') {
+    return <Pill tone="danger">探测失败</Pill>;
+  }
+  return <Pill tone="idle">等待选择</Pill>;
 }
 
 function dragHasPaths(dataTransfer: DataTransfer): boolean {
@@ -317,34 +343,12 @@ function dragHasPaths(dataTransfer: DataTransfer): boolean {
 function dropMessageFor(result: Exclude<DroppedPath, { kind: 'path' }>): string {
   switch (result.kind) {
     case 'files-only':
-      return '浏览器不会把拖入文件的绝对路径交给页面。请从资源管理器地址栏复制或拖入路径文本，或点「选择」浏览文件。';
+      return '浏览器不会把拖入文件的绝对路径交给页面。请从资源管理器地址栏复制或拖入路径文本，或点「浏览」选择文件。';
     case 'multiple':
       return '一次只能识别一个路径。请拖入单个文件/文件夹的路径；多个文件请拖入它们所在的文件夹。';
     case 'none':
-      return '没有从拖入内容里识别到路径。请拖入路径文本，或点「选择」浏览。';
+      return '没有从拖入内容里识别到路径。请拖入路径文本，或点「浏览」选择。';
   }
-}
-
-function sourceSubtitle(media: MediaState, probing: boolean): string {
-  if (probing) {
-    return '探测中';
-  }
-  if (media.status === 'ready') {
-    return media.data.cached ? '已探测 · 缓存命中' : '已探测';
-  }
-  if (media.status === 'batch') {
-    const progress = mediaProgress(media);
-    if (progress.pending > 0) {
-      return `探测中 ${progress.ready + progress.failed}/${progress.total}`;
-    }
-    return progress.failed > 0
-      ? `${progress.total} 个视频 · ${progress.failed} 个失败`
-      : `${progress.total} 个视频`;
-  }
-  if (media.status === 'error') {
-    return '探测失败';
-  }
-  return '等待选择';
 }
 
 function MediaFactsView({ media }: { media: ProbeData }) {
@@ -359,8 +363,8 @@ function MediaFactsView({ media }: { media: ProbeData }) {
       : facts.audio.map((track) => `${track.codec ?? '?'} ${track.channels ?? '?'}ch`).join(' · ');
 
   return (
-    <div className="space-y-3">
-      <div className="stage">
+    <div className="grid gap-4 lg:grid-cols-[minmax(0,300px)_minmax(0,1fr)] lg:items-start">
+      <div className="stage max-w-[420px] lg:max-w-none">
         {/* biome-ignore lint/a11y/useMediaCaption: local source preview has no caption track */}
         <video
           key={media.media_id}
@@ -372,28 +376,30 @@ function MediaFactsView({ media }: { media: ProbeData }) {
         />
       </div>
 
-      <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-[color:var(--line)] bg-[color:var(--line)] sm:grid-cols-4">
-        <FactCell label="分辨率" value={resolution} />
-        <FactCell label="时长" value={formatDuration(facts.duration_ms)} />
-        <FactCell label="帧率" value={formatFps(facts)} />
-        <FactCell
-          label="码率"
-          value={facts.bitrate === null ? '—' : `${Math.round(facts.bitrate / 1000)} kbps`}
-        />
-        <FactCell label="编码" value={facts.video_codec ?? '—'} />
-        <FactCell label="像素格式" value={facts.pix_fmt ?? '—'} />
-        <FactCell label="大小" value={facts.size === null ? '—' : formatBytes(facts.size)} />
-        <FactCell label="音频" value={audio} title={audio} />
-      </dl>
+      <div className="flex min-w-0 flex-col gap-3">
+        <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border sm:grid-cols-4">
+          <FactCell label="分辨率" value={resolution} />
+          <FactCell label="时长" value={formatDuration(facts.duration_ms)} />
+          <FactCell label="帧率" value={formatFps(facts)} />
+          <FactCell
+            label="码率"
+            value={facts.bitrate === null ? '—' : `${Math.round(facts.bitrate / 1000)} kbps`}
+          />
+          <FactCell label="编码" value={facts.video_codec ?? '—'} />
+          <FactCell label="像素格式" value={facts.pix_fmt ?? '—'} />
+          <FactCell label="大小" value={facts.size === null ? '—' : formatBytes(facts.size)} />
+          <FactCell label="音频" value={audio} title={audio} />
+        </dl>
 
-      {facts.hdr || facts.vfr || facts.rotation !== null || facts.audio.length === 0 ? (
-        <div className="flex flex-wrap gap-2">
-          {facts.hdr ? <Pill tone="warn">HDR 源 · V1 不转色调</Pill> : null}
-          {facts.vfr ? <Pill tone="warn">VFR · 默认转 CFR</Pill> : null}
-          {facts.rotation !== null ? <Pill tone="idle">旋转 {facts.rotation}°</Pill> : null}
-          {facts.audio.length === 0 ? <Pill tone="idle">无音轨</Pill> : null}
-        </div>
-      ) : null}
+        {facts.hdr || facts.vfr || facts.rotation !== null || facts.audio.length === 0 ? (
+          <div className="flex flex-wrap gap-2">
+            {facts.hdr ? <Pill tone="warn">HDR 源 · V1 不转色调</Pill> : null}
+            {facts.vfr ? <Pill tone="warn">VFR · 默认转 CFR</Pill> : null}
+            {facts.rotation !== null ? <Pill tone="idle">旋转 {facts.rotation}°</Pill> : null}
+            {facts.audio.length === 0 ? <Pill tone="idle">无音轨</Pill> : null}
+          </div>
+        ) : null}
+      </div>
     </div>
   );
 }
@@ -401,84 +407,172 @@ function MediaFactsView({ media }: { media: ProbeData }) {
 function BatchMediaView({ media }: { media: Extract<MediaState, { status: 'batch' }> }) {
   if (media.items.length === 0) {
     return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-2.5 rounded-xl border border-dashed border-[color:var(--line-strong)] bg-[color:var(--subtle)] px-6 py-10 text-center">
-        <span className="dot dot--idle" />
-        <p className="text-[14px] font-medium text-[var(--muted-2)]">这个文件夹里没有视频</p>
-        <p className="max-w-[380px] text-[12.5px] leading-relaxed text-[var(--faint)]">
-          只识别当前层的常见视频格式（mp4、mkv、mov、avi、webm 等），不会遍历子文件夹。
-        </p>
-      </div>
+      <EmptyNote
+        title="这个文件夹里没有视频"
+        hint="只识别当前层的常见视频格式（mp4、mkv、mov、avi、webm 等），不会遍历子文件夹。"
+      />
     );
   }
 
+  const progress = mediaProgress(media);
+  let totalBytes = 0;
+  let bytesCount = 0;
+  let totalDuration = 0;
+  let durationCount = 0;
+  for (const item of media.items) {
+    if (item.size !== null) {
+      totalBytes += item.size;
+      bytesCount += 1;
+    }
+    if (item.probe.status === 'ready' && item.probe.data.facts.duration_ms !== null) {
+      totalDuration += item.probe.data.facts.duration_ms;
+      durationCount += 1;
+    }
+  }
+  const durationPartial = durationCount < media.items.length;
+  const bytesPartial = bytesCount < media.items.length;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <p className="text-meta text-muted-foreground">
+          {progress.total} 个视频
+          <span className="mx-1.5 text-border">/</span>
+          时长{' '}
+          {durationCount === 0
+            ? '—'
+            : `${durationPartial ? '≥ ' : ''}${formatDuration(totalDuration)}`}
+          <span className="mx-1.5 text-border">/</span>
+          {bytesCount === 0 ? '—' : `${bytesPartial ? '≥ ' : ''}${formatBytes(totalBytes)}`}
+        </p>
+        {progress.pending > 0 ? (
+          <span className="flex items-center gap-1.5 text-meta text-muted-foreground">
+            <span className="size-[6px] animate-pulse rounded-full bg-brand" aria-hidden="true" />
+            探测中 {progress.ready + progress.failed}/{progress.total}
+          </span>
+        ) : progress.failed > 0 ? (
+          <span className="text-meta text-destructive">{progress.failed} 个探测失败</span>
+        ) : null}
+      </div>
       {media.truncated ? (
-        <p className="text-[12px] text-[var(--faint)]">目录项过多，只探测已列出的文件</p>
+        <p className="text-meta text-muted-foreground">目录项过多，只探测已列出的文件</p>
       ) : null}
-      <ul className="min-h-0 flex-1 divide-y divide-[color:var(--line)] overflow-y-auto rounded-xl border border-[color:var(--line)] bg-[color:var(--surface)]">
-        {media.items.map((item) => (
-          <MediaRow key={item.path} item={item} />
-        ))}
-      </ul>
+      <div className="max-h-[360px] overflow-auto rounded-lg border bg-card">
+        <Table
+          aria-label="批量源文件探测结果"
+          containerClassName="overflow-visible"
+          className="min-w-[640px]"
+        >
+          <TableHeader className="sticky top-0 z-10 bg-card">
+            <TableRow className="hover:bg-transparent">
+              <TableHead className="pl-3">文件</TableHead>
+              <TableHead className="w-[76px]">时长</TableHead>
+              <TableHead className="w-[104px]">画面</TableHead>
+              <TableHead className="w-[88px]">编码</TableHead>
+              <TableHead className="w-[80px] text-right">体积</TableHead>
+              <TableHead className="w-[92px] pr-3 text-right">状态</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {media.items.map((item) => (
+              <MediaRow key={item.path} item={item} />
+            ))}
+          </TableBody>
+        </Table>
+      </div>
     </div>
   );
 }
 
 function MediaRow({ item }: { item: MediaItem }) {
   const probe = item.probe;
-  const meta =
-    probe.status === 'ready'
-      ? [
-          formatDuration(probe.data.facts.duration_ms),
-          probe.data.facts.display_width === null || probe.data.facts.display_height === null
-            ? null
-            : `${probe.data.facts.display_width}×${probe.data.facts.display_height}`,
-          probe.data.facts.video_codec,
-        ]
-          .filter((part): part is string => part !== null && part !== '—')
-          .join(' · ')
-      : probe.status === 'error'
-        ? probe.error.message
-        : '探测中…';
+  const facts = probe.status === 'ready' ? probe.data.facts : null;
+  const resolution =
+    facts === null || facts.display_width === null || facts.display_height === null
+      ? '—'
+      : `${facts.display_width}×${facts.display_height}`;
 
   return (
-    <li className="flex items-start gap-3 px-3.5 py-2.5">
-      <span
-        className={
-          probe.status === 'ready'
-            ? 'dot dot--ok mt-[7px]'
-            : probe.status === 'error'
-              ? 'dot dot--danger mt-[7px]'
-              : 'mt-[7px] h-[7px] w-[7px] shrink-0 animate-pulse rounded-full bg-[var(--faint)]'
-        }
-      />
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[13px] text-[var(--fg)]" title={item.name}>
+    <TableRow
+      className={probe.status === 'error' ? 'bg-destructive/5 hover:bg-destructive/10' : ''}
+    >
+      <TableCell className="max-w-0 py-2 pl-3">
+        <p className="truncate text-body-sm" title={item.path}>
           {item.name}
         </p>
-        <p
-          className={`mt-0.5 truncate font-mono text-[11.5px] ${
-            probe.status === 'error' ? 'text-[var(--danger)]' : 'text-[var(--faint)]'
-          }`}
-          title={meta}
-        >
-          {meta}
-        </p>
-      </div>
-      <span className="shrink-0 font-mono text-[11.5px] text-[var(--faint)]">
-        {item.size === null ? '' : formatBytes(item.size)}
-      </span>
-    </li>
+        {probe.status === 'error' ? (
+          <p
+            className="line-clamp-2 whitespace-normal text-2xs text-destructive"
+            title={
+              probe.error.hint === ''
+                ? probe.error.message
+                : `${probe.error.message}：${probe.error.hint}`
+            }
+          >
+            {probe.error.message}
+            {probe.error.hint === '' ? null : <span className="sr-only">。{probe.error.hint}</span>}
+          </p>
+        ) : null}
+      </TableCell>
+      <TableCell className="py-2 font-mono text-meta text-muted-foreground">
+        {facts === null ? '—' : formatDuration(facts.duration_ms)}
+      </TableCell>
+      <TableCell className="py-2 font-mono text-meta text-muted-foreground">{resolution}</TableCell>
+      <TableCell className="py-2 font-mono text-meta text-muted-foreground">
+        {facts?.video_codec ?? '—'}
+      </TableCell>
+      <TableCell className="py-2 text-right font-mono text-meta text-muted-foreground">
+        {item.size === null ? '—' : formatBytes(item.size)}
+      </TableCell>
+      <TableCell className="py-2 pr-3 text-right">
+        {probe.status === 'ready' ? (
+          <span className="inline-flex items-center gap-1.5 text-meta text-success">
+            <Dot tone="ok" />
+            完成
+          </span>
+        ) : probe.status === 'error' ? (
+          <span
+            className="inline-flex items-center gap-1.5 text-meta text-destructive"
+            title={probe.error.message}
+          >
+            <Dot tone="danger" />
+            失败
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1.5 text-meta text-muted-foreground">
+            <span className="size-[7px] animate-pulse rounded-full bg-muted-foreground/50" />
+            探测中
+          </span>
+        )}
+      </TableCell>
+    </TableRow>
+  );
+}
+
+function EmptyNote({
+  title,
+  hint,
+  tone = 'idle',
+}: {
+  title: string;
+  hint: string;
+  tone?: 'idle' | 'danger';
+}) {
+  return (
+    <div className="flex flex-1 flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-muted/30 px-6 py-10 text-center">
+      <Dot tone={tone} />
+      <p className="text-body font-medium text-foreground">{title}</p>
+      <p className="max-w-[340px] text-meta leading-relaxed text-muted-foreground">{hint}</p>
+    </div>
   );
 }
 
 function FactCell({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
-    <div className="min-w-0 bg-[var(--surface)] px-4 py-3">
-      <dt className="text-[12px] text-[var(--faint)]">{label}</dt>
+    <div className="min-w-0 bg-card px-3.5 py-2.5">
+      <dt className="text-meta text-muted-foreground">{label}</dt>
       <dd
-        className="mt-1 truncate font-mono text-[13.5px] font-medium text-[var(--fg)]"
+        className="mt-0.5 truncate font-mono text-body-sm font-medium text-foreground"
         title={title ?? value}
       >
         {value}
@@ -506,29 +600,8 @@ function SourcePickerDialog({
   const [error, setError] = useState<ApiError | null>(null);
   const [loading, setLoading] = useState(true);
   const [pathText, setPathText] = useState('');
-  const panelRef = useRef<HTMLDivElement | null>(null);
   const pathInputRef = useRef<HTMLInputElement | null>(null);
   const triedLastDir = useRef(false);
-
-  useEffect(() => {
-    const previous = document.activeElement;
-    panelRef.current?.focus();
-    return () => {
-      if (previous instanceof HTMLElement && document.contains(previous)) {
-        previous.focus();
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') {
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
 
   useEffect(() => {
     let cancelled = false;
@@ -575,51 +648,26 @@ function SourcePickerDialog({
   };
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center p-4">
-      <button
-        type="button"
-        aria-label="关闭选择器"
-        className="fade-in absolute inset-0 cursor-default bg-[rgba(31,35,40,0.4)] backdrop-blur-[2px]"
-        onClick={onClose}
-      />
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="选择源文件或文件夹"
-        tabIndex={-1}
-        className="fade-in relative flex max-h-[min(640px,85vh)] w-[min(720px,100%)] flex-col overflow-hidden rounded-xl border border-[color:var(--line-strong)] bg-[var(--surface)] shadow-[0_24px_60px_-20px_rgba(31,35,40,0.4)] outline-none"
-      >
-        <header className="flex items-start justify-between gap-3 border-b border-[color:var(--line)] px-5 py-4">
-          <div className="min-w-0">
-            <p className="micro">SOURCE PICKER</p>
-            <h2 className="mt-1 text-[16px] font-semibold tracking-tight">选择文件或文件夹</h2>
-            <p className="mt-0.5 text-[12px] leading-relaxed text-[var(--faint)]">
-              点文件只探测它；点下方「使用此文件夹」会批量探测当前层的全部视频。支持本地磁盘、映射盘和
-              UNC 共享（\\server\share），网络访问使用系统凭据。
-            </p>
-          </div>
-          <Button variant="ghost" size="icon-sm" aria-label="关闭选择器" onClick={onClose}>
-            <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true">
-              <path
-                d="M3 3l8 8M11 3l-8 8"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-              />
-            </svg>
-          </Button>
-        </header>
+    <Dialog open onOpenChange={(open) => (!open ? onClose() : undefined)}>
+      <DialogContent className="flex max-h-[min(640px,85vh)] w-[min(720px,100%)] flex-col gap-0 p-0 sm:max-w-[720px]">
+        <DialogHeader className="gap-0 border-b px-5 py-4 pr-12 text-left">
+          <DialogTitle className="text-base font-semibold tracking-tight">
+            选择文件或文件夹
+          </DialogTitle>
+          <DialogDescription className="mt-0.5 text-meta leading-relaxed">
+            点文件只探测它；「使用此文件夹」会探测当前层的全部视频。
+          </DialogDescription>
+        </DialogHeader>
 
-        <div className="flex items-center gap-2 border-b border-[color:var(--line)] px-3 py-2">
+        <div className="flex items-center gap-2 border-b px-3 py-2">
           {data?.parent ? (
             <Button variant="ghost" size="xs" onClick={() => setDir(data.parent ?? undefined)}>
               ← 上级
             </Button>
           ) : (
-            <span className="micro px-1">ROOTS</span>
+            <span className="px-1 text-2xs text-muted-foreground">根目录</span>
           )}
-          <input
+          <Input
             ref={pathInputRef}
             value={pathText}
             onChange={(event) => setPathText(event.target.value)}
@@ -631,7 +679,7 @@ function SourcePickerDialog({
             spellCheck={false}
             aria-label="文件夹路径"
             placeholder="本地路径或 \\server\share"
-            className="input-field h-8 min-w-0 flex-1 font-mono text-[12px]"
+            className="h-8 min-w-0 flex-1 font-mono text-meta"
           />
           {data && data.roots.length > 0 ? (
             <Button
@@ -657,17 +705,17 @@ function SourcePickerDialog({
 
         <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
           {data?.truncated ? (
-            <p className="px-2.5 py-2 text-[12px] text-[var(--faint)]">
+            <p className="px-2.5 py-2 text-meta text-muted-foreground">
               目录项过多，仅显示前 {FS_ENTRY_LIMIT} 项
             </p>
           ) : null}
           {error ? (
-            <p className="px-2.5 py-3 text-[12.5px] text-[var(--danger)]">
+            <p className="px-2.5 py-3 text-body-sm text-destructive">
               {error.message} {error.hint}
             </p>
           ) : null}
           {!error && data && data.entries.length === 0 && !loading ? (
-            <p className="px-2.5 py-3 text-[12.5px] text-[var(--faint)]">
+            <p className="px-2.5 py-3 text-body-sm text-muted-foreground">
               此目录下没有子目录或视频文件。
             </p>
           ) : null}
@@ -677,10 +725,10 @@ function SourcePickerDialog({
                 <li key={entry.path}>
                   <button
                     type="button"
-                    className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-[13px] text-[var(--muted-2)] transition-colors hover:bg-[rgba(31,35,40,0.05)] hover:text-[var(--fg)]"
+                    className="flex w-full items-center gap-3 rounded-md px-2.5 py-2 text-left text-body-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     onClick={() => setDir(entry.path)}
                   >
-                    <span className="w-8 shrink-0 font-mono text-[10.5px] tracking-[0.08em] text-[var(--faint)]">
+                    <span className="w-8 shrink-0 font-mono text-2xs text-muted-foreground">
                       DIR
                     </span>
                     <span className="truncate">{entry.name}</span>
@@ -690,16 +738,14 @@ function SourcePickerDialog({
                 <li key={entry.path}>
                   <button
                     type="button"
-                    className="flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-2 text-left text-[13px] text-[var(--fg)] transition-colors hover:bg-[rgba(31,35,40,0.05)]"
+                    className="flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-2 text-left text-body-sm transition-colors hover:bg-accent"
                     onClick={() => onPickFile(entry)}
                   >
                     <span className="flex min-w-0 items-center gap-3">
-                      <span className="w-8 shrink-0 font-mono text-[10.5px] tracking-[0.08em] text-[var(--signal-text)]">
-                        VID
-                      </span>
+                      <span className="w-8 shrink-0 font-mono text-2xs text-brand">VID</span>
                       <span className="truncate">{entry.name}</span>
                     </span>
-                    <span className="shrink-0 font-mono text-[11.5px] text-[var(--faint)]">
+                    <span className="shrink-0 font-mono text-meta text-muted-foreground">
                       {entry.size === null ? '' : formatBytes(entry.size)}
                     </span>
                   </button>
@@ -709,8 +755,8 @@ function SourcePickerDialog({
           </ul>
         </div>
 
-        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[color:var(--line)] bg-[color:var(--subtle)] px-4 py-3">
-          <span className="text-[12px] text-[var(--faint)]">
+        <DialogFooter className="mx-0 mb-0 flex-row flex-wrap items-center justify-between gap-3 rounded-b-xl px-4 py-3">
+          <span className="text-meta text-muted-foreground">
             {loading
               ? '读取中…'
               : data === null
@@ -731,9 +777,9 @@ function SourcePickerDialog({
               使用此文件夹
             </Button>
           </div>
-        </footer>
-      </div>
-    </div>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 

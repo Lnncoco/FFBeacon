@@ -2,7 +2,12 @@ import type { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { openDatabase } from '../src/server/db';
-import { listTasks, toTaskSummary } from '../src/server/repo/tasks';
+import {
+  listTasks,
+  toTaskSummary,
+  updateTaskPhase,
+  updateTaskProgress,
+} from '../src/server/repo/tasks';
 import { listTaskSummaries, parseTaskQuery, readTaskDetail } from '../src/server/service/tasks';
 import { cleanupAll, sampleFacts, tempDir } from './support';
 
@@ -351,6 +356,7 @@ describe('show read model', () => {
     expect(Object.keys(detail).sort()).toEqual(
       [
         'argv',
+        'build',
         'compiled',
         'derived_from_task_id',
         'error',
@@ -407,5 +413,73 @@ describe('task summary projection', () => {
     expect(summary.status).toBe('failed');
     expect(summary.terminal).toBe(true);
     expect(summary.next_action).toBeNull();
+  });
+});
+
+describe('phase write model', () => {
+  test('moves a running row to muxing and keeps progress, speed and eta', () => {
+    const db = freshDb();
+    insertTask(db, { id: 't_1', seq: 1, phase: 'encoding' });
+    db.run("UPDATE tasks SET speed = 1.5, eta_seconds = 9 WHERE id = 't_1'");
+    db.run('UPDATE meta SET seq = 10 WHERE id = 1');
+
+    const row = updateTaskPhase(db, 't_1', 'muxing', ['probing', 'encoding']);
+    expect(row?.phase).toBe('muxing');
+    expect(row?.progress).toBe(0.5);
+    expect(row?.speed).toBe(1.5);
+    expect(row?.eta_seconds).toBe(9);
+    expect(row?.seq).toBe(11);
+  });
+
+  test('a late progress=end cannot move finalizing back to muxing', () => {
+    const db = freshDb();
+    insertTask(db, { id: 't_1', seq: 1, phase: 'finalizing' });
+
+    expect(updateTaskPhase(db, 't_1', 'muxing', ['probing', 'encoding'])).toBeNull();
+    const row = db
+      .query<{ phase: string | null }, []>("SELECT phase FROM tasks WHERE id = 't_1'")
+      .get();
+    expect(row).toEqual({ phase: 'finalizing' });
+  });
+
+  test('finalizing is written from muxing or from an encoder phase', () => {
+    const db = freshDb();
+    insertTask(db, { id: 't_1', seq: 1, phase: 'muxing' });
+    insertTask(db, { id: 't_2', seq: 2, phase: 'encoding' });
+
+    expect(updateTaskPhase(db, 't_1', 'finalizing', ['probing', 'encoding', 'muxing'])?.phase).toBe(
+      'finalizing',
+    );
+    expect(updateTaskPhase(db, 't_2', 'finalizing', ['probing', 'encoding', 'muxing'])?.phase).toBe(
+      'finalizing',
+    );
+  });
+
+  test('progress writes can set verifying and later remain running', () => {
+    const db = freshDb();
+    insertTask(db, { id: 't_1', seq: 1, phase: 'finalizing' });
+
+    const row = updateTaskProgress(db, 't_1', {
+      progress: 1,
+      speed: null,
+      eta_seconds: null,
+      phase: 'verifying',
+    });
+    expect(row?.status).toBe('running');
+    expect(row?.phase).toBe('verifying');
+    expect(row?.progress).toBe(1);
+  });
+
+  test('a terminal row is not reopened by a late phase write', () => {
+    const db = freshDb();
+    insertTask(db, { id: 't_1', seq: 1, status: 'done', phase: 'encoding' });
+
+    expect(updateTaskPhase(db, 't_1', 'muxing', ['probing', 'encoding'])).toBeNull();
+    const row = db
+      .query<{ status: string; phase: string | null }, []>(
+        "SELECT status, phase FROM tasks WHERE id = 't_1'",
+      )
+      .get();
+    expect(row).toEqual({ status: 'done', phase: 'encoding' });
   });
 });

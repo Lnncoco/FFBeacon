@@ -1,8 +1,13 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { DEFAULT_CONFIG, expandParams, type MediaFacts, taskMetricsSchema } from '@ffbeacon/contract';
+import {
+  DEFAULT_CONFIG,
+  expandParams,
+  type MediaFacts,
+  taskMetricsSchema,
+} from '@ffbeacon/contract';
 import { compileTrial } from '@ffbeacon/ffmpeg';
 import { openDatabase, withWriteTx } from '../src/server/db';
 import { insertMedia } from '../src/server/repo/media';
@@ -18,6 +23,7 @@ import {
 import { classifyFfmpegFailure, createTaskRunner, type TaskRunner } from '../src/server/runner';
 import { cancelTasks } from '../src/server/service/cancel';
 import { recoverInterruptedTasks } from '../src/server/service/recovery';
+import { createEventBus, type EventBus } from '../src/server/sse';
 import { cleanupAll, sampleFacts, tempDir } from './support';
 
 const ffmpegPath = Bun.which('ffmpeg');
@@ -234,12 +240,13 @@ async function waitFor(
   return false;
 }
 
-function buildRunner(database: Database, root: string): TaskRunner {
+function buildRunner(database: Database, root: string, events?: EventBus): TaskRunner {
   runner = createTaskRunner({
     db: database,
     dataDir: root,
     ffmpeg: { path: ffmpegPath as string, version: 'test', ffprobe: null },
     execution: { ...DEFAULT_CONFIG.execution, trial_timeout_seconds: 60 },
+    events,
   });
   return runner;
 }
@@ -335,6 +342,40 @@ describe.skipIf(!hasEncoder)('trial runner', () => {
     expect(row?.finished_at).not.toBeNull();
     expect(existsSync(outputPath)).toBe(true);
     expect(existsSync(row?.log_path as string)).toBe(true);
+    const log = readFileSync(row?.log_path as string, 'utf8');
+    expect(log).toContain('attempt 1/3');
+    expect(log).toContain('build 0.2.0');
+    expect(log).toContain('argv ');
+    expect(log).toContain('===== exit 0');
+    const runMeta = JSON.parse(row?.run_meta_json ?? '{}') as { build?: { version?: string } };
+    expect(runMeta.build?.version).toBe('0.2.0');
+  }, 60_000);
+
+  test('reports muxing and finalizing before done', async () => {
+    const root = tempDir('ffbeacon-runner-phase-');
+    const database = setup(root);
+    insertSourceMedia(database, root);
+    const outputPath = join(root, 'tmp', 'trials', 't_phase.mp4');
+    insertRow(database, root, {
+      id: 't_phase',
+      argv: doneArgv(outputPath),
+      outputName: 't_phase.mp4',
+    });
+
+    const phases: string[] = [];
+    const events = createEventBus();
+    events.subscribe((task) => {
+      if (task.id === 't_phase' && task.phase !== null) {
+        phases.push(task.phase);
+      }
+    });
+    const taskRunner = buildRunner(database, root, events);
+    taskRunner.start();
+    expect(await waitFor(() => getTaskById(database, 't_phase')?.status === 'done')).toBe(true);
+    events.close();
+
+    const transitions = phases.filter((phase, index) => index === 0 || phase !== phases[index - 1]);
+    expect(transitions).toEqual(['encoding', 'muxing', 'finalizing']);
   }, 60_000);
 
   test('records SSIM/PSNR metrics after a trial finishes', async () => {
@@ -356,7 +397,7 @@ describe.skipIf(!hasEncoder)('trial runner', () => {
       outputPath,
       ffmpegPath: ffmpegPath as string,
       ffmpegVersion: 'test',
-      capabilityDigest: null,
+      capabilities: null,
     });
     if (!compiled.ok) {
       throw new Error(compiled.error.message);
@@ -666,7 +707,7 @@ describe('queue state without ffmpeg', () => {
     expect(getTaskById(database, 't_queued')?.status).toBe('canceled');
   });
 
-  test('boot recovery turns a leftover running row into interrupted', () => {
+  test('boot recovery requeues an interrupted row while attempts remain', () => {
     const root = tempDir('ffbeacon-recovery-');
     const database = setup(root);
     insertRow(database, root, {
@@ -678,6 +719,24 @@ describe('queue state without ffmpeg', () => {
 
     expect(recoverInterruptedTasks(database)).toBe(1);
     const row = getTaskById(database, 't_stale');
+    expect(row?.status).toBe('queued');
+    expect(row?.attempt).toBe(2);
+    expect(row?.error_code).toBeNull();
+    expect(row?.warnings_json).toContain('retried_after_interruption');
+  });
+
+  test('boot recovery fails the last attempt instead of retrying forever', () => {
+    const root = tempDir('ffbeacon-recovery-exhausted-');
+    const database = setup(root);
+    insertRow(database, root, {
+      id: 't_last',
+      argv: doneArgv(join(root, 'tmp', 'trials', 't_last.mp4')),
+      outputName: 't_last.mp4',
+    });
+    database.run("UPDATE tasks SET status = 'running', attempt = 3 WHERE id = 't_last'");
+
+    expect(recoverInterruptedTasks(database)).toBe(1);
+    const row = getTaskById(database, 't_last');
     expect(row?.status).toBe('failed');
     expect(row?.error_code).toBe('interrupted');
   });

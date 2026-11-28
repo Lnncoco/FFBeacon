@@ -12,8 +12,10 @@ import {
   type RenderRequest,
   type RenderResponse,
   type ReviewTaskResult,
+  type TaskBuild,
 } from '@ffbeacon/contract';
-import { compileTrial } from '@ffbeacon/ffmpeg';
+import { type CapabilitySnapshot, compileTrial } from '@ffbeacon/ffmpeg';
+import { currentBuild } from '../build';
 import { withWriteTx } from '../db';
 import { AppError } from '../errors';
 import { dataPaths } from '../paths';
@@ -27,18 +29,24 @@ import {
 } from '../repo/tasks';
 import type { EventBus } from '../sse';
 import { expandOrThrow, paramsHashFor } from './params';
-import { type ProbeIo } from './probe';
+import type { ProbeIo } from './probe';
 import { publishTask } from './publish';
 import { resolveMedia, resolvePreset } from './trial';
 
 export interface RenderRuntime {
   dataDir: string;
   ffmpeg: FfmpegInfo;
+  /** `output.default_dir`; when set, a draft without `output` lands here. */
+  outputDir?: string | null;
   probeIo?: ProbeIo;
   events?: EventBus;
   /** Wakes the render queue after a confirmed draft was committed. */
   notify?: () => void;
   now?: () => number;
+  /** Verified ffmpeg snapshot; null when doctor has not run for this build. */
+  capabilities?: CapabilitySnapshot | null;
+  /** The build compiling this draft; stored with the plan for postmortems. */
+  build?: TaskBuild;
 }
 
 const MAX_OUTPUT_ATTEMPTS = 100;
@@ -67,7 +75,7 @@ export async function createRenderDraft(
 
   const output = request.output
     ? resolveRequestedOutput(request.output)
-    : defaultOutputPath(sourcePath, params.container);
+    : defaultOutputPath(sourcePath, params.container, runtime.outputDir ?? null);
   assertOutputUsable(output, media, request.overwrite);
 
   const compiled = compileRender(media, facts, params, output, runtime);
@@ -156,9 +164,7 @@ export function confirmRenderDraft(
     );
   }
 
-  const output = request.output
-    ? resolveRequestedOutput(request.output)
-    : requireStoredOutput(row);
+  const output = request.output ? resolveRequestedOutput(request.output) : requireStoredOutput(row);
   const overwrite = request.overwrite ?? row.overwrite === 1;
   assertOutputUsable(output, media, overwrite);
   const compiled = compileRender(media, facts, params, output, runtime);
@@ -210,10 +216,7 @@ export function rejectRenderDraft(
   return { id: rejected.id, status: 'rejected' };
 }
 
-function loadTrialForRender(
-  db: Database,
-  trialId: string,
-): { row: TaskRow } {
+function loadTrialForRender(db: Database, trialId: string): { row: TaskRow } {
   const row = getTaskById(db, trialId);
   if (!row) {
     throw new AppError(
@@ -345,7 +348,7 @@ function compileRender(
     outputPath,
     ffmpegPath,
     ffmpegVersion: runtime.ffmpeg.version,
-    capabilityDigest: null,
+    capabilities: runtime.capabilities ?? null,
   });
   if (!compiled.ok) {
     throw new AppError(
@@ -365,6 +368,7 @@ function compileRender(
       capability_digest: compiled.compiled.capability_digest,
       duration_ms: compiled.duration_ms,
       warnings: compiled.warnings,
+      build: runtime.build ?? currentBuild(),
     }),
     warnings: compiled.warnings,
   };
@@ -394,23 +398,28 @@ function requireStoredOutput(row: TaskRow): string {
   return row.output_path;
 }
 
-function defaultOutputPath(sourcePath: string, container: string): string {
+function defaultOutputPath(
+  sourcePath: string,
+  container: string,
+  outputDir: string | null,
+): string {
   const parsed = parse(sourcePath);
   const extension =
     CONTAINER_EXTENSION[container as keyof typeof CONTAINER_EXTENSION] ??
     (parsed.ext.replace(/^\./, '') || 'mp4');
   const stem = parsed.name === '' ? 'output' : parsed.name;
-  let candidate = join(parsed.dir, `${stem}.ffbeacon.${extension}`);
+  const dir = outputDir ?? parsed.dir;
+  let candidate = join(dir, `${stem}.ffbeacon.${extension}`);
   for (let attempt = 2; existsSync(candidate); attempt += 1) {
     if (attempt > MAX_OUTPUT_ATTEMPTS) {
       throw new AppError(
         'output_exists',
-        'No unused output name could be found next to the source.',
+        'No unused output name could be found in the output directory.',
         'Pass an explicit --output path, or remove old deliverables.',
         { reason: 'name_exhausted' },
       );
     }
-    candidate = join(parsed.dir, `${stem}.ffbeacon-${attempt}.${extension}`);
+    candidate = join(dir, `${stem}.ffbeacon-${attempt}.${extension}`);
   }
   return candidate;
 }

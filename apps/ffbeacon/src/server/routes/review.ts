@@ -18,7 +18,12 @@ export async function confirmRoute(c: Context, ctx: ServerContext): Promise<Resp
       { fields: zodFields(parsed.error) },
     );
   }
-  const data = confirmRenderDraft(ctx.db, c.req.param('id') ?? '', parsed.data, renderRuntimeOf(ctx));
+  const data = confirmRenderDraft(
+    ctx.db,
+    c.req.param('id') ?? '',
+    parsed.data,
+    renderRuntimeOf(ctx),
+  );
   return json(okEnvelope(data));
 }
 

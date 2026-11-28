@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { DoctorData } from '@ffbeacon/contract';
 import { taskDetailSchema, trialPreviewDataSchema, trialResponseSchema } from '@ffbeacon/contract';
+import { doctorCacheKey, doctorCachePath } from '../src/server/service/doctor';
 import type { ProbeIo } from '../src/server/service/probe';
 import {
   bearer,
@@ -103,6 +105,51 @@ function probeIo(): ProbeIo {
   };
 }
 
+function writeDoctorCache(
+  root: string,
+  ffmpeg: { path: string; version: string | null },
+  digest: string,
+  filters: Array<{ name: string; present: boolean }> = [
+    { name: 'scale', present: true },
+    { name: 'setsar', present: true },
+    { name: 'fps', present: true },
+  ],
+): void {
+  const now = Date.now();
+  const data: DoctorData = {
+    ffmpeg: { path: ffmpeg.path, version: ffmpeg.version },
+    os: `${process.platform}-${process.arch}`,
+    capability_digest: digest,
+    verified_at: new Date(now).toISOString(),
+    expires_at: new Date(now + 60_000).toISOString(),
+    cached: false,
+    hwaccels: ['cuda'],
+    encoders: [
+      {
+        name: 'h264_nvenc',
+        codec: 'h264',
+        hwaccel: 'nvenc',
+        present: true,
+        verified: true,
+        quality_option: '-cq',
+        quality_range: { min: 0, max: 51 },
+        speed_map: {
+          fastest: 'p1',
+          fast: 'p3',
+          medium: 'p4',
+          slow: 'p6',
+          slowest: 'p7',
+        },
+        containers: ['mp4', 'mkv'],
+        error: null,
+      },
+    ],
+    filters,
+  };
+  const key = doctorCacheKey(ffmpeg, `${process.platform}-${process.arch}`, 0);
+  writeFileSync(doctorCachePath(root), JSON.stringify({ key, data }));
+}
+
 describe('POST /api/trial', () => {
   test('creates a queued trial with compiled argv and a stable params hash', async () => {
     const harness = makeHarness({
@@ -135,6 +182,81 @@ describe('POST /api/trial', () => {
     });
     expect(detail.compiled?.encoder).toBe('libx264');
     expect(detail.compiled?.quality_value).toBe(23);
+    expect(detail.summary.attempt).toBe(1);
+    expect(detail.build.created?.version).toBe('0.2.0');
+    expect(detail.build.created?.commit).toBe('test-commit');
+    expect(detail.build.created?.boot_id).toBe('boot-api-test');
+    expect(detail.build.runner).toBeNull();
+  });
+
+  test('a verified hardware snapshot compiles hwaccel and stores its digest', async () => {
+    const harness = makeHarness();
+    const ffmpeg = {
+      path: join(harness.root, 'bin', 'ffmpeg.exe'),
+      version: '9.0',
+      ffprobe: null,
+    };
+    harness.ctx.ffmpeg = ffmpeg;
+    const media = insertTestMedia(harness);
+    const digest = 'd'.repeat(64);
+    writeDoctorCache(harness.root, ffmpeg, digest);
+
+    const response = await postTrial(harness, {
+      media_id: media.id,
+      params: { video: { hwaccel: 'nvenc' } },
+    });
+    expect(response.status).toBe(201);
+    const data = trialResponseSchema.parse((await readEnvelope(response)).data);
+    const detail = await detailOf(harness, data.tasks[0]!.id);
+    expect(detail.compiled).toMatchObject({
+      encoder: 'h264_nvenc',
+      quality_option: '-cq',
+      capability_digest: digest,
+    });
+    expect(detail.argv).toContain('h264_nvenc');
+    expect(detail.argv).toContain('-cq');
+  });
+
+  test('hardware without a capability snapshot is rejected', async () => {
+    const harness = makeHarness({
+      ffmpeg: { path: 'C:/bin/ffmpeg.exe', version: '9.0', ffprobe: null },
+    });
+    const media = insertTestMedia(harness);
+
+    const response = await postTrial(harness, {
+      media_id: media.id,
+      params: { video: { hwaccel: 'nvenc' } },
+    });
+    expect(response.status).toBe(409);
+    const body = await readEnvelope(response);
+    expect(body.error?.code).toBe('encoder_missing');
+    expect(body.error?.details.encoder).toBe('h264_nvenc');
+  });
+
+  test('a snapshot without scale rejects a resized trial with filter_missing', async () => {
+    const harness = makeHarness();
+    const ffmpeg = {
+      path: join(harness.root, 'bin', 'ffmpeg.exe'),
+      version: '9.0',
+      ffprobe: null,
+    };
+    harness.ctx.ffmpeg = ffmpeg;
+    const media = insertTestMedia(harness);
+    writeDoctorCache(harness.root, ffmpeg, 'e'.repeat(64), [
+      { name: 'scale', present: false },
+      { name: 'setsar', present: true },
+      { name: 'fps', present: true },
+    ]);
+
+    const response = await postTrial(harness, {
+      media_id: media.id,
+      params: { video: { resolution: '720p' } },
+    });
+    expect(response.status).toBe(409);
+    const body = await readEnvelope(response);
+    expect(body.error?.code).toBe('filter_missing');
+    expect(body.error?.details.filter).toBe('scale');
+    expect(countTasks(harness)).toBe(0);
   });
 
   test('dedupe reuses a done trial only when the comparison context matches', async () => {
@@ -144,8 +266,11 @@ describe('POST /api/trial', () => {
     const media = insertTestMedia(harness);
 
     const first = trialResponseSchema.parse(
-      (await readEnvelope(await postTrial(harness, { media_id: media.id, params: {}, dedupe: true })))
-        .data,
+      (
+        await readEnvelope(
+          await postTrial(harness, { media_id: media.id, params: {}, dedupe: true }),
+        )
+      ).data,
     );
     const firstId = first.tasks[0]!.id;
     const metricsFor = (chain: string): string =>
@@ -163,10 +288,10 @@ describe('POST /api/trial', () => {
         },
         measured_at: '2026-11-23T00:00:00.000Z',
       });
-    harness.ctx.db.run("UPDATE tasks SET status = 'done', output_bytes = 1234, metrics_json = ? WHERE id = ?", [
-      metricsFor('format=yuv420p'),
-      firstId,
-    ]);
+    harness.ctx.db.run(
+      "UPDATE tasks SET status = 'done', output_bytes = 1234, metrics_json = ? WHERE id = ?",
+      [metricsFor('format=yuv420p'), firstId],
+    );
 
     const detail = await detailOf(harness, firstId);
     expect(detail.summary.status).toBe('done');
@@ -174,8 +299,11 @@ describe('POST /api/trial', () => {
     expect(detail.metrics?.psnr).toBe(40);
 
     const reused = trialResponseSchema.parse(
-      (await readEnvelope(await postTrial(harness, { media_id: media.id, params: {}, dedupe: true })))
-        .data,
+      (
+        await readEnvelope(
+          await postTrial(harness, { media_id: media.id, params: {}, dedupe: true }),
+        )
+      ).data,
     );
     expect(reused.tasks).toEqual([{ id: firstId, status: 'done', reused_from: firstId }]);
     expect(countTasks(harness)).toBe(1);
@@ -186,12 +314,34 @@ describe('POST /api/trial', () => {
       firstId,
     ]);
     const fresh = trialResponseSchema.parse(
-      (await readEnvelope(await postTrial(harness, { media_id: media.id, params: {}, dedupe: true })))
-        .data,
+      (
+        await readEnvelope(
+          await postTrial(harness, { media_id: media.id, params: {}, dedupe: true }),
+        )
+      ).data,
     );
     expect(fresh.tasks[0]?.reused_from).toBeNull();
     expect(fresh.tasks[0]?.status).toBe('queued');
     expect(countTasks(harness)).toBe(2);
+
+    // Same metrics, but the stored capability digest differs from this probe: not a reuse.
+    harness.ctx.db.run('UPDATE tasks SET metrics_json = ? WHERE id = ?', [
+      metricsFor('format=yuv420p'),
+      firstId,
+    ]);
+    harness.ctx.db.run('UPDATE tasks SET compile_meta_json = ? WHERE id = ?', [
+      JSON.stringify({ capability_digest: 'c'.repeat(64) }),
+      firstId,
+    ]);
+    const otherDigest = trialResponseSchema.parse(
+      (
+        await readEnvelope(
+          await postTrial(harness, { media_id: media.id, params: {}, dedupe: true }),
+        )
+      ).data,
+    );
+    expect(otherDigest.tasks[0]?.reused_from).toBeNull();
+    expect(countTasks(harness)).toBe(3);
   });
 
   test('a batch shares one group and survives an unrelated invalid request', async () => {

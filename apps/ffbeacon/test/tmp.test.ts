@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DEFAULT_CONFIG, tmpCleanupDataSchema } from '@ffbeacon/contract';
 import { cleanupTrialTemp } from '../src/server/service/tmp';
@@ -166,6 +166,32 @@ describe('cleanupTrialTemp', () => {
     expect(artifactExists(newest.output)).toBe(false);
     expect(artifactExists(pinned.output)).toBe(true);
     expect(artifactExists(queued.output)).toBe(true);
+  });
+
+  test('task logs follow artifact retention and raw logs expire after 7 days', () => {
+    const harness = makeHarness();
+    const failed = addRow(harness, { id: 't_log', group: 'g_log', status: 'failed' });
+    const logsDir = join(harness.root, 'logs');
+    const rawDir = join(logsDir, 'raw');
+    mkdirSync(rawDir, { recursive: true });
+    const taskLog = join(logsDir, 't_log.log');
+    writeFileSync(taskLog, 'stale task log');
+    const oldRaw = join(rawDir, 'raw_old.log');
+    const freshRaw = join(rawDir, 'raw_fresh.log');
+    writeFileSync(oldRaw, 'old raw log');
+    writeFileSync(freshRaw, 'fresh raw log');
+    const eightDaysAgo = new Date(NOW - 8 * 24 * 60 * 60 * 1000);
+    utimesSync(oldRaw, eightDaysAgo, eightDaysAgo);
+    const oneDayAgo = new Date(NOW - 24 * 60 * 60 * 1000);
+    utimesSync(freshRaw, oneDayAgo, oneDayAgo);
+
+    const result = cleanupTrialTemp(harness.ctx.db, harness.root, { now: NOW });
+
+    expect(artifactExists(failed.output)).toBe(false);
+    expect(existsSync(taskLog)).toBe(false);
+    expect(existsSync(oldRaw)).toBe(false);
+    expect(existsSync(freshRaw)).toBe(true);
+    expect(result.removed_files).toBe(3);
   });
 });
 

@@ -55,7 +55,7 @@ function fakeIo(): FakeIo {
   const state: FakeIo = {
     calls: { stat: 0, hash: 0, probe: 0 },
     statValue: { size: 1000, mtimeMs: 100, isFile: true, realPath: 'C:/v/a.mp4' },
-    hashValue: 'hash-1',
+    hashValue: 'v2:hash-1',
     probeJson: factsJson(),
     probeFailure: null,
     io: {
@@ -134,7 +134,7 @@ describe('probeMedia', () => {
       )
       .get();
     expect(row?.path).toBe(source);
-    expect(row?.fingerprint_sha256).toBe('hash-1');
+    expect(row?.fingerprint_sha256).toBe('v2:hash-1');
     expect(row?.size).toBe(1000);
     expect(row?.seq).toBe(1);
   });
@@ -160,6 +160,34 @@ describe('probeMedia', () => {
     expect(fake.calls.probe).toBe(1);
     expect(fake.calls.hash).toBe(1);
     expect(mediaCount(db)).toBe(1);
+  });
+
+  test('a legacy full-file fingerprint is upgraded in place', async () => {
+    const { db, source, fake } = setup();
+    fake.hashValue = 'legacy-full-file-hash';
+    const first = await probeMedia(
+      db,
+      { path: source, refresh: false },
+      { ffprobePath: 'ffprobe.exe' },
+      fake.io,
+    );
+
+    fake.hashValue = 'v2:sampled-hash';
+    const upgraded = await probeMedia(
+      db,
+      { path: source, refresh: false },
+      { ffprobePath: 'ffprobe.exe' },
+      fake.io,
+    );
+
+    expect(upgraded.cached).toBe(false);
+    expect(upgraded.media_id).toBe(first.media_id);
+    expect(fake.calls.probe).toBe(2);
+    expect(mediaCount(db)).toBe(1);
+    const fingerprint = db
+      .query<{ fingerprint_sha256: string }, []>('SELECT fingerprint_sha256 FROM media')
+      .get()?.fingerprint_sha256;
+    expect(fingerprint).toBe('v2:sampled-hash');
   });
 
   test('--refresh re-runs ffprobe, re-hashes and keeps the media_id', async () => {

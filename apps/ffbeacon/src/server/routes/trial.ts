@@ -1,8 +1,10 @@
 import { okEnvelope, trialRequestSchema } from '@ffbeacon/contract';
 import type { Context } from 'hono';
 import type { ServerContext } from '../app';
+import { currentBuild } from '../build';
 import { AppError } from '../errors';
 import { json, readJsonBody, zodFields } from '../http';
+import { loadCapabilitySnapshot } from '../service/doctor';
 import type { TrialRuntime } from '../service/trial';
 import { createTrials, previewTrials } from '../service/trial';
 
@@ -28,6 +30,8 @@ function trialRuntimeOf(ctx: ServerContext): TrialRuntime {
     probeIo: ctx.deps?.probeIo,
     events: ctx.events,
     notify: ctx.runner ? () => ctx.runner?.notify() : undefined,
+    capabilities: loadCapabilitySnapshot(ctx.dataDir, ctx.ffmpeg, ctx.deps?.doctorIo),
+    build: currentBuild(ctx.bootId, ctx.commit),
   };
 }
 

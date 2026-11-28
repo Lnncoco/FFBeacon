@@ -54,7 +54,9 @@ export function isProbing(media: MediaState): boolean {
   return media.status === 'batch' && mediaProgress(media).pending > 0;
 }
 
-const PROBE_CONCURRENCY = 3;
+// ffprobe is cheap; the fingerprint reads four 1 MiB samples. Four in flight
+// keeps a folder of clips moving without flooding a network share.
+const PROBE_CONCURRENCY = 4;
 
 /**
  * One path can be a file or a folder. `/api/fs` only lists directories and

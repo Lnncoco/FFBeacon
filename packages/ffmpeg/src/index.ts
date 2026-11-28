@@ -3,6 +3,7 @@
  * system; `apps/ffbeacon` owns execution.
  */
 
+export * from './capabilities';
 export * from './compiler';
 export * from './probe';
 export * from './progress';

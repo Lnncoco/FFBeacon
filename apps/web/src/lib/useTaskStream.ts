@@ -11,11 +11,20 @@ import {
 } from '@ffbeacon/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listTasks } from './api';
+import { sortTaskRows } from './taskOrder';
+import { mergePageRows, shouldReplacePage } from './taskPage';
 
 export interface TaskStream {
   tasks: TaskSummary[];
-  /** `live` = SSE connected; `polling` = REST fallback; `connecting` = first load. */
-  status: 'connecting' | 'live' | 'polling';
+  /**
+   * `live` = SSE connected; `polling` = SSE down but REST works; `offline` =
+   * two consecutive REST failures; `connecting` = first load.
+   */
+  status: 'connecting' | 'live' | 'polling' | 'offline';
+  /** The page was hidden long enough that the visible state may be outdated. */
+  stale: boolean;
+  /** Closes the current stream, polls once, and opens a fresh stream now. */
+  reconnect: () => void;
   /** Replaces the list with one REST read; used after a mutation. */
   refresh: () => void;
   /** Older rows exist beyond the loaded window. */
@@ -30,6 +39,8 @@ export interface TaskStream {
 
 const POLL_INTERVAL_MS = 3000;
 const RECONNECT_INTERVAL_MS = 10_000;
+const STALE_AFTER_HIDDEN_MS = 60_000;
+const OFFLINE_AFTER_FAILURES = 2;
 
 /**
  * Queue state comes from `GET /api/events` (interface.md §8). The first paint
@@ -46,6 +57,7 @@ const RECONNECT_INTERVAL_MS = 10_000;
 export function useTaskStream(): TaskStream {
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [status, setStatus] = useState<TaskStream['status']>('connecting');
+  const [stale, setStale] = useState(false);
   const [hasMore, setHasMore] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const byId = useRef(new Map<string, TaskSummary>());
@@ -54,6 +66,21 @@ export function useTaskStream(): TaskStream {
   const refreshGen = useRef(0);
   const limitRef = useRef(DEFAULT_TASK_LIMIT);
   const loadingMoreRef = useRef(false);
+  const restFailures = useRef(0);
+  const reconnectRef = useRef<() => void>(() => {});
+
+  const markRestSuccess = useCallback((): void => {
+    restFailures.current = 0;
+    setStale(false);
+    setStatus((current) => (current === 'offline' ? 'polling' : current));
+  }, []);
+
+  const markRestFailure = useCallback((): void => {
+    restFailures.current += 1;
+    if (restFailures.current >= OFFLINE_AFTER_FAILURES) {
+      setStatus('offline');
+    }
+  }, []);
 
   const apply = useCallback((rows: TaskSummary[], replace: boolean): void => {
     const map = byId.current;
@@ -64,14 +91,15 @@ export function useTaskStream(): TaskStream {
       map.set(row.id, row);
       lastSeq.current = Math.max(lastSeq.current, row.seq);
     }
-    setTasks(sortRows([...map.values()]));
+    setTasks(sortTaskRows([...map.values()]));
   }, []);
 
   /**
    * A page replaces the list only when it was fetched with the current window
    * and reaches the newest seq already seen. An older or narrower answer (a
-   * poll that started before a task event, a refresh racing `loadMore`) only
-   * adds rows we did not have.
+   * poll that started before a task event, a refresh racing `loadMore`, or a
+   * `loadMore` after a 5000-row snapshot) merges row by row; a newer stored row
+   * wins, so polling still refreshes status and progress.
    */
   const applyPage = useCallback(
     (page: TaskListData, limit: number): void => {
@@ -80,21 +108,22 @@ export function useTaskStream(): TaskStream {
         setHasMore(page.has_more);
       }
       const pageMax = page.tasks.reduce((max, row) => Math.max(max, row.seq), 0);
-      if (current && pageMax >= lastSeq.current) {
+      const replace = shouldReplacePage({
+        currentWindow: current,
+        pageMaxSeq: pageMax,
+        lastSeq: lastSeq.current,
+        pageCount: page.tasks.length,
+        knownCount: byId.current.size,
+      });
+      if (replace) {
         apply(page.tasks, true);
         return;
       }
       const map = byId.current;
-      let added = false;
-      for (const row of page.tasks) {
-        if (!map.has(row.id)) {
-          map.set(row.id, row);
-          lastSeq.current = Math.max(lastSeq.current, row.seq);
-          added = true;
-        }
-      }
-      if (added) {
-        setTasks(sortRows([...map.values()]));
+      const merged = mergePageRows(map, page.tasks);
+      lastSeq.current = Math.max(lastSeq.current, merged.maxSeq);
+      if (merged.changed) {
+        setTasks(sortTaskRows([...map.values()]));
       }
     },
     [apply],
@@ -106,13 +135,14 @@ export function useTaskStream(): TaskStream {
     void listTasks(limit)
       .then((page) => {
         if (mounted.current && generation === refreshGen.current) {
+          markRestSuccess();
           applyPage(page, limit);
         }
       })
       .catch(() => {
         // The stream or the next poll retries; a failed refresh is not state.
       });
-  }, [applyPage]);
+  }, [applyPage, markRestSuccess]);
 
   const loadMore = useCallback(() => {
     const limit = limitRef.current;
@@ -128,6 +158,7 @@ export function useTaskStream(): TaskStream {
           return;
         }
         limitRef.current = next;
+        markRestSuccess();
         applyPage(page, next);
       })
       .catch(() => {
@@ -139,7 +170,7 @@ export function useTaskStream(): TaskStream {
           setLoadingMore(false);
         }
       });
-  }, [applyPage]);
+  }, [applyPage, markRestSuccess]);
 
   useEffect(() => {
     mounted.current = true;
@@ -160,17 +191,22 @@ export function useTaskStream(): TaskStream {
       void listTasks(limit)
         .then((page) => {
           if (!stopped) {
+            markRestSuccess();
             applyPage(page, limit);
           }
         })
-        .catch(() => {});
+        .catch(() => {
+          if (!stopped) {
+            markRestFailure();
+          }
+        });
     };
 
     const startPolling = (): void => {
       if (stopped || pollTimer !== null) {
         return;
       }
-      setStatus('polling');
+      setStatus((current) => (current === 'offline' ? 'offline' : 'polling'));
       poll();
       pollTimer = setInterval(poll, POLL_INTERVAL_MS);
     };
@@ -211,8 +247,12 @@ export function useTaskStream(): TaskStream {
         const parsed = snapshotEventDataSchema.safeParse(parseJson((event as MessageEvent).data));
         if (parsed.success) {
           const snapshot = parsed.data as SnapshotEventData;
-          lastSeq.current = Math.max(lastSeq.current, snapshot.next_seq);
+          markRestSuccess();
           apply(snapshot.tasks, true);
+          // The snapshot is authoritative; `next_seq` is the cursor for the
+          // next connect even when it is lower than a cursor from before a
+          // database restore.
+          lastSeq.current = snapshot.next_seq;
         }
       });
 
@@ -220,6 +260,8 @@ export function useTaskStream(): TaskStream {
         if (stopped || source !== current) {
           return;
         }
+        restFailures.current = 0;
+        setStale(false);
         setStatus('live');
         stopPolling();
       };
@@ -237,6 +279,23 @@ export function useTaskStream(): TaskStream {
       };
     };
 
+    const retryNow = (): void => {
+      if (stopped) {
+        return;
+      }
+      restFailures.current = 0;
+      if (reconnectTimer !== null) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      source?.close();
+      source = null;
+      setStatus('polling');
+      poll();
+      connect();
+    };
+    reconnectRef.current = retryNow;
+
     // Dev only: Vite serves the HTML, so the server's session cookie has to be
     // fetched from the dev middleware before the first authenticated request.
     const session: Promise<unknown> = import.meta.env.DEV
@@ -249,6 +308,7 @@ export function useTaskStream(): TaskStream {
         if (stopped) {
           return;
         }
+        markRestSuccess();
         applyPage(page, limitRef.current);
         // `next_seq` of the page is where the SSE replay starts; rows are
         // applied first so a task committed meanwhile is not replayed twice.
@@ -266,6 +326,7 @@ export function useTaskStream(): TaskStream {
       stopped = true;
       mounted.current = false;
       refreshGen.current += 1;
+      reconnectRef.current = () => {};
       stopPolling();
       if (reconnectTimer !== null) {
         clearTimeout(reconnectTimer);
@@ -274,21 +335,41 @@ export function useTaskStream(): TaskStream {
       source?.close();
       source = null;
     };
-  }, [apply, applyPage]);
+  }, [apply, applyPage, markRestFailure, markRestSuccess]);
+
+  useEffect(() => {
+    let hiddenAt: number | null = null;
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+        return;
+      }
+      const since = hiddenAt;
+      hiddenAt = null;
+      if (since !== null && Date.now() - since >= STALE_AFTER_HIDDEN_MS) {
+        setStale(true);
+        reconnectRef.current();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange);
+  }, []);
+
+  const reconnect = useCallback((): void => {
+    reconnectRef.current();
+  }, []);
 
   return {
     tasks,
     status,
+    stale,
+    reconnect,
     refresh,
     hasMore,
     loadingMore,
     atLimit: hasMore && limitRef.current >= MAX_TASK_LIMIT,
     loadMore,
   };
-}
-
-function sortRows(rows: TaskSummary[]): TaskSummary[] {
-  return rows.sort((left, right) => right.seq - left.seq);
 }
 
 function parseJson(text: string): unknown {

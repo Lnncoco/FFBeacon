@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  type CapabilitySnapshot,
   type CompileFacts,
   type CompileParams,
   compileTrial,
@@ -72,7 +73,12 @@ function params(overrides: {
   };
 }
 
-function compile(value: CompileParams, facts: Partial<CompileFacts> = {}, output = outputPath) {
+function compile(
+  value: CompileParams,
+  facts: Partial<CompileFacts> = {},
+  output = outputPath,
+  capabilities: CapabilitySnapshot | null = null,
+) {
   return compileTrial({
     facts: { ...baseFacts, ...facts },
     params: value,
@@ -80,7 +86,15 @@ function compile(value: CompileParams, facts: Partial<CompileFacts> = {}, output
     outputPath: output,
     ffmpegPath,
     ffmpegVersion: '9.0',
+    capabilities,
   });
+}
+
+function snapshot(
+  encoders: Record<string, boolean>,
+  filters: Record<string, boolean> = {},
+): CapabilitySnapshot {
+  return { digest: 'a'.repeat(64), encoders, filters };
 }
 
 function argvOf(value: CompileParams, facts: Partial<CompileFacts> = {}): string[] {
@@ -403,6 +417,130 @@ describe('trial compiler source-feature policy (interface.md §5.6)', () => {
       expect(flags).toContainEqual(['-map', '0:s?']);
       expect(copied.argv).not.toContain('-sn');
       expect(copied.warnings.map((warning) => warning.code)).not.toContain('subtitles_dropped');
+    }
+  });
+});
+
+describe('trial compiler capability snapshot', () => {
+  test('a verified NVENC encoder compiles with CQ and the snapshot digest', () => {
+    const digest = 'b'.repeat(64);
+    const result = compile(params({ video: { hwaccel: 'nvenc', quality: 23 } }), {}, outputPath, {
+      ...snapshot({ h264_nvenc: true }),
+      digest,
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    const flags = pairs(result.argv);
+    expect(flags).toContainEqual(['-c:v', 'h264_nvenc']);
+    expect(flags).toContainEqual(['-rc', 'vbr']);
+    expect(flags).toContainEqual(['-cq', '23']);
+    expect(flags).toContainEqual(['-b:v', '0']);
+    expect(flags).toContainEqual(['-preset', 'p4']);
+    expect(result.compiled).toMatchObject({
+      encoder: 'h264_nvenc',
+      quality_option: '-cq',
+      quality_value: 23,
+      capability_digest: digest,
+    });
+    expect(result.compiled.derived_flags).toContain('-rc');
+  });
+
+  test('QSV and AMF use their own quality flags', () => {
+    const qsv = compile(
+      params({ video: { hwaccel: 'qsv', quality: 26 } }),
+      {},
+      outputPath,
+      snapshot({ h264_qsv: true }),
+    );
+    expect(qsv.ok).toBe(true);
+    if (qsv.ok) {
+      expect(pairs(qsv.argv)).toContainEqual(['-global_quality', '26']);
+      expect(qsv.compiled.quality_option).toBe('-global_quality');
+    }
+
+    const amf = compile(
+      params({ video: { hwaccel: 'amf', quality: 22 } }),
+      {},
+      outputPath,
+      snapshot({ h264_amf: true }),
+    );
+    expect(amf.ok).toBe(true);
+    if (amf.ok) {
+      const flags = pairs(amf.argv);
+      expect(flags).toContainEqual(['-rc', 'cqp']);
+      expect(flags).toContainEqual(['-qp_i', '22']);
+      expect(flags).toContainEqual(['-qp_p', '22']);
+      expect(amf.compiled.quality_option).toBe('-qp_i');
+    }
+  });
+
+  test('hardware is rejected without a snapshot or a verified row', () => {
+    const noSnapshot = compile(params({ video: { hwaccel: 'nvenc' } }));
+    expect(noSnapshot.ok).toBe(false);
+    if (!noSnapshot.ok) {
+      expect(noSnapshot.error.code).toBe('encoder_missing');
+    }
+
+    const unverified = compile(
+      params({ video: { hwaccel: 'nvenc' } }),
+      {},
+      outputPath,
+      snapshot({ h264_nvenc: false }),
+    );
+    expect(unverified.ok).toBe(false);
+    if (!unverified.ok) {
+      expect(unverified.error.code).toBe('encoder_missing');
+    }
+
+    const absent = compile(
+      params({ video: { hwaccel: 'qsv' } }),
+      {},
+      outputPath,
+      snapshot({ h264_qsv: false }),
+    );
+    expect(absent.ok).toBe(false);
+  });
+
+  test('a snapshot does not block software after a failed verification', () => {
+    const result = compile(params({}), {}, outputPath, snapshot({ libx264: false }));
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.compiled.encoder).toBe('libx264');
+      expect(result.compiled.capability_digest).toBe('a'.repeat(64));
+    }
+  });
+
+  test('an unimplemented hwaccel names the gap instead of blaming the build', () => {
+    const result = compile(
+      params({ video: { hwaccel: 'videotoolbox' } }),
+      {},
+      outputPath,
+      snapshot({}),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('encoder_missing');
+      expect(result.error.message).toContain('does not implement videotoolbox');
+    }
+  });
+
+  test('a missing filter in the snapshot stops the compile', () => {
+    const result = compile(
+      params({ video: { resolution: '720p' } }),
+      {
+        width: 1920,
+        height: 1080,
+        display_width: 1920,
+        display_height: 1080,
+      },
+      outputPath,
+      snapshot({ libx264: true }, { scale: false }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('filter_missing');
     }
   });
 });

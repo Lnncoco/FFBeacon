@@ -55,7 +55,7 @@ function probeIoFor(): ProbeIo {
         return null;
       }
     },
-    hashFile: async () => 'a'.repeat(64),
+    hashFile: async () => `v2:${'a'.repeat(64)}`,
     runProbe: async () => ({
       ok: true,
       exitCode: 0,

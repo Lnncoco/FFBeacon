@@ -110,6 +110,10 @@ export function migrate(db: Database): void {
       confirmed_at TEXT,
       log_path TEXT,
       created_by TEXT NOT NULL DEFAULT 'cli',
+      -- v4: how many times the runner has started this row (boot retries bump it),
+      -- and the build/boot identity of the last runner that started it.
+      attempt INTEGER NOT NULL DEFAULT 1,
+      run_meta_json TEXT,
       created_at TEXT NOT NULL,
       started_at TEXT,
       finished_at TEXT
@@ -139,7 +143,22 @@ export function migrate(db: Database): void {
     CREATE INDEX IF NOT EXISTS idx_presets_name ON presets (name);
   `);
 
+  // v4 (interface.md §3): existing rows get attempt 1 / no run identity. The
+  // helper is idempotent, so a partially applied migration heals on next boot.
+  ensureColumn(db, 'tasks', 'attempt', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'tasks', 'run_meta_json', 'TEXT');
+
   seedPresets(db);
+}
+
+function ensureColumn(db: Database, table: string, column: string, definition: string): void {
+  const columns = db
+    .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+    .all()
+    .some((row) => row.name === column);
+  if (!columns) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }
 
 /**

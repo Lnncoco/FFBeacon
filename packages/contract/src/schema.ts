@@ -42,6 +42,7 @@ function withArgFlag(arg: CommandSpec['args'][number]): CommandSpec['args'][numb
   if (arg.kind !== 'option') {
     return arg;
   }
-  const kebab = arg.name.replace(/_/g, '-');
+  // A pinned spelling (`--argv`) wins; otherwise derive it from the identifier.
+  const kebab = arg.flag ? arg.flag.slice(2) : arg.name.replace(/_/g, '-');
   return { ...arg, flag: arg.negated ? `--no-${kebab}` : `--${kebab}` };
 }

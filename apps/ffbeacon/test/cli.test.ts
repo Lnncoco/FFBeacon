@@ -5,12 +5,14 @@ import { join, resolve } from 'node:path';
 import {
   BUILTIN_PRESETS,
   DEFAULT_CONFIG,
+  doctorDataSchema,
   ENVELOPE_SCHEMA_VERSION,
   genericEnvelopeSchema,
   okEnvelope,
   PARAMS_CONTRACT,
   presetListDataSchema,
   schemaDataSchema,
+  settingsViewSchema,
 } from '@ffbeacon/contract';
 
 const appRoot = join(import.meta.dir, '..');
@@ -55,6 +57,8 @@ describe('schema CLI', () => {
       'serve',
       'info',
       'schema',
+      'config',
+      'doctor',
       'probe',
       'status',
       'show',
@@ -63,6 +67,9 @@ describe('schema CLI', () => {
       'render',
       'cancel',
       'log',
+      'wait',
+      'verify',
+      'raw',
     ]);
     expect(data.params_contract).toBe(1);
     for (const command of data.commands) {
@@ -97,7 +104,7 @@ describe('schema CLI', () => {
   });
 
   test('unknown --command exits 1 with parameter_invalid', () => {
-    const result = runCli(['schema', '--command', 'doctor']);
+    const result = runCli(['schema', '--command', 'made_up']);
     expect(result.exitCode).toBe(1);
     const envelope = genericEnvelopeSchema.parse(JSON.parse(result.stdout));
     expect(envelope.ok).toBe(false);
@@ -111,6 +118,13 @@ describe('schema CLI', () => {
     expect(result.stdout).toContain('info');
     expect(result.stdout).toContain('schema');
     expect(result.stdout).toContain('--json');
+  });
+
+  test('config path resolves the data directory without a server', () => {
+    const lad = tempDir('ffbeacon-lad-');
+    const result = runCli(['config', 'path'], { LOCALAPPDATA: lad });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe(join(lad, 'FFBeacon', 'config.json'));
   });
 
   test('`help` is a command, not an unknown command', () => {
@@ -229,6 +243,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
 
   let lastProbeBody: unknown = null;
   let lastTaskQuery = '';
+  let lastDoctorQuery = '';
 
   function stubServer(): { port: number; cleanup: () => void } {
     let boundPort = 0;
@@ -242,7 +257,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
         if (url.pathname === '/api/info') {
           return Response.json(
             okEnvelope({
-              version: '0.1.0-phase0',
+              version: '0.2.0',
               schema: ENVELOPE_SCHEMA_VERSION,
               params_contract: PARAMS_CONTRACT,
               server: {
@@ -291,6 +306,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
                   seq: 3,
                   kind: 'trial',
                   status: 'draft',
+                  attempt: 1,
                   terminal: false,
                   next_action: 'confirm',
                   group_id: 'g_1',
@@ -319,6 +335,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
                 seq: 3,
                 kind: 'trial',
                 status: 'draft',
+                attempt: 1,
                 terminal: false,
                 next_action: 'confirm',
                 group_id: 'g_1',
@@ -339,6 +356,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
               params: null,
               params_hash: null,
               params_contract: null,
+              build: { created: null, runner: null },
               compiled: null,
               argv: [],
               metrics: null,
@@ -351,6 +369,61 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
               output_path: null,
               overwrite: false,
               derived_from_task_id: null,
+            }),
+          );
+        }
+        if (url.pathname === '/api/doctor') {
+          lastDoctorQuery = url.search;
+          return Response.json(
+            okEnvelope({
+              ffmpeg: { path: 'C:/ffmpeg/bin/ffmpeg.exe', version: '9.0' },
+              os: 'win32-x64',
+              capability_digest: 'a'.repeat(64),
+              verified_at: '2026-11-28T00:00:00.000Z',
+              expires_at: '2026-11-29T00:00:00.000Z',
+              cached: false,
+              hwaccels: ['cuda'],
+              encoders: [
+                {
+                  name: 'libx264',
+                  codec: 'h264',
+                  hwaccel: 'none',
+                  present: true,
+                  verified: true,
+                  quality_option: '-crf',
+                  quality_range: { min: 0, max: 51 },
+                  speed_map: {
+                    fastest: 'ultrafast',
+                    fast: 'veryfast',
+                    medium: 'medium',
+                    slow: 'slow',
+                    slowest: 'veryslow',
+                  },
+                  containers: ['mp4', 'mkv'],
+                  error: null,
+                },
+              ],
+              filters: [
+                { name: 'scale', present: true },
+                { name: 'setsar', present: true },
+                { name: 'fps', present: true },
+              ],
+            }),
+          );
+        }
+        if (url.pathname === '/api/settings') {
+          return Response.json(
+            okEnvelope({
+              path: 'C:/data/FFBeacon/config.json',
+              schema: 1,
+              ffmpeg: { path: null, ffprobe_path: null },
+              execution: {
+                trial_concurrency: DEFAULT_CONFIG.execution.trial_concurrency,
+                render_concurrency: DEFAULT_CONFIG.execution.render_concurrency,
+                max_temp_bytes: DEFAULT_CONFIG.execution.max_temp_bytes,
+              },
+              output: { default_dir: null },
+              warnings: [],
             }),
           );
         }
@@ -402,7 +475,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
         pid: 4242,
         boot_id: 'stub-boot',
         started_at: '2026-11-19T00:00:00.000Z',
-        version: '0.1.0-phase0',
+        version: '0.2.0',
         params_contract: 1,
       }),
     );
@@ -493,6 +566,32 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
     expect(data.presets.every((preset) => preset.builtin)).toBe(true);
   });
 
+  test('doctor prints the verified snapshot and forwards --refresh', async () => {
+    const stub = stubServer();
+    const result = await runCliAsync(['doctor', '--refresh', '--json'], envFor(stub.port));
+    expect(result.exitCode).toBe(0);
+    const envelope = genericEnvelopeSchema.parse(JSON.parse(result.stdout));
+    expect(envelope.ok).toBe(true);
+    const data = doctorDataSchema.parse(envelope.data);
+    expect(data.encoders[0]).toMatchObject({ name: 'libx264', verified: true });
+    expect(lastDoctorQuery).toBe('?refresh=1');
+  });
+
+  test('config get prints the safe settings view', async () => {
+    const stub = stubServer();
+    const result = await runCliAsync(['config', '--json'], envFor(stub.port));
+    expect(result.exitCode).toBe(0);
+    const envelope = genericEnvelopeSchema.parse(JSON.parse(result.stdout));
+    expect(envelope.ok).toBe(true);
+    const view = settingsViewSchema.parse(envelope.data);
+    expect(view.execution).toEqual({
+      trial_concurrency: DEFAULT_CONFIG.execution.trial_concurrency,
+      render_concurrency: DEFAULT_CONFIG.execution.render_concurrency,
+      max_temp_bytes: DEFAULT_CONFIG.execution.max_temp_bytes,
+    });
+    expect(view.output.default_dir).toBeNull();
+  });
+
   test('an unauthorized stub is reported without hiding the exit code', async () => {
     const server = Bun.serve({
       hostname: '127.0.0.1',
@@ -502,7 +601,7 @@ describe('probe / status / show against FFBEACON_SERVER', () => {
         if (url.pathname === '/api/info') {
           return Response.json(
             okEnvelope({
-              version: '0.1.0-phase0',
+              version: '0.2.0',
               schema: ENVELOPE_SCHEMA_VERSION,
               params_contract: PARAMS_CONTRACT,
               server: {
@@ -572,7 +671,7 @@ describe('info discovery against FFBEACON_SERVER', () => {
         }
         const port = Number(url.port);
         const publicData = {
-          version: '0.1.0-phase0',
+          version: '0.2.0',
           schema: ENVELOPE_SCHEMA_VERSION,
           params_contract: PARAMS_CONTRACT,
           server: {
@@ -639,7 +738,7 @@ describe('info discovery against FFBEACON_SERVER', () => {
         pid: 4242,
         boot_id: 'stub-boot',
         started_at: '2026-11-19T00:00:00.000Z',
-        version: '0.1.0-phase0',
+        version: '0.2.0',
         params_contract: 1,
       }),
     );
@@ -763,7 +862,7 @@ describe('trial / cancel / log against FFBEACON_SERVER', () => {
           const port = Number(url.port);
           return Response.json(
             okEnvelope({
-              version: '0.1.0-phase0',
+              version: '0.2.0',
               schema: ENVELOPE_SCHEMA_VERSION,
               params_contract: PARAMS_CONTRACT,
               server: {
@@ -865,7 +964,7 @@ describe('trial / cancel / log against FFBEACON_SERVER', () => {
         pid: 4242,
         boot_id: 'stub-boot',
         started_at: '2026-11-19T00:00:00.000Z',
-        version: '0.1.0-phase0',
+        version: '0.2.0',
         params_contract: 1,
       }),
     );

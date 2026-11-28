@@ -6,7 +6,7 @@ import { parseProbeJson } from '@ffbeacon/ffmpeg';
 import { withWriteTx } from '../db';
 import { AppError } from '../errors';
 import { type ProbeRunResult, runFfprobe } from '../ffprobe';
-import { hashFileSha256 } from '../hash';
+import { hashFileSampled, isCurrentFingerprint } from '../hash';
 import {
   findMediaForCache,
   getMediaByPath,
@@ -53,7 +53,7 @@ export const defaultProbeIo: ProbeIo = {
       return null;
     }
   },
-  hashFile: hashFileSha256,
+  hashFile: hashFileSampled,
   runProbe: runFfprobe,
   now: () => Date.now(),
 };
@@ -107,7 +107,9 @@ export async function probeMedia(
   if (!input.refresh) {
     const cached = findMediaForCache(db, absolutePath, stats.size, stats.mtimeMs);
     const cachedFacts = mediaFactsOf(cached);
-    if (cached && cachedFacts) {
+    // A pre-`v2` digest is a different scheme, so this probe recomputes it
+    // once and upgrades the row in place instead of mixing dedupe domains.
+    if (cached && cachedFacts && isCurrentFingerprint(cached.fingerprint_sha256)) {
       return { media_id: cached.id, cached: true, facts: cachedFacts };
     }
   }
@@ -152,8 +154,9 @@ export async function probeMedia(
     );
   }
 
-  // Hashing can take seconds on large sources. A file rewritten in between
-  // would otherwise store a digest of bytes that size/mtime no longer describe.
+  // The sampled fingerprint is fast, but ffprobe plus four reads still take
+  // time on a network share. A file rewritten in between would otherwise store
+  // a digest of bytes that size/mtime no longer describe.
   const finalStats = io.statFile(absolutePath);
   if (!finalStats?.isFile) {
     throw new AppError(
@@ -177,7 +180,15 @@ export async function probeMedia(
     const existing = getMediaByPath(db, absolutePath);
     // Same content at the same path keeps one media_id. New bytes get a new
     // row so tasks that reference the old source keep their original facts.
-    const sameSource = existing !== null && existing.fingerprint_sha256 === fingerprint;
+    // A legacy fingerprint is upgraded in place when size/mtime still describe
+    // the same bytes, so old tasks keep their media_id and start deduping on
+    // the current scheme.
+    const sameSource =
+      existing !== null &&
+      (existing.fingerprint_sha256 === fingerprint ||
+        (!isCurrentFingerprint(existing.fingerprint_sha256) &&
+          existing.size === finalStats.size &&
+          existing.mtime_ms === finalStats.mtimeMs));
     const id = sameSource ? existing.id : `m_${randomId()}`;
     const value = {
       id,

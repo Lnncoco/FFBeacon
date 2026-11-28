@@ -138,7 +138,7 @@ describe('schema migration to version 2', () => {
     cleanups.push(() => db.close());
 
     expect(readMeta(db)).toEqual({ seq: 7, schema_version: DB_SCHEMA_VERSION, params_contract: 1 });
-    expect(DB_SCHEMA_VERSION).toBe(3);
+    expect(DB_SCHEMA_VERSION).toBe(4);
 
     const tables = db
       .query<{ name: string }, []>(

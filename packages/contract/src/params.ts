@@ -248,9 +248,6 @@ export const DEFAULT_PARAMS: ExpandedParams = {
   trim: { start_ms: 0, end_ms: null },
 };
 
-const HARDWARE_HINT =
-  'Hardware encoders are not available yet: only video.hwaccel="none" is accepted until the doctor capability check verifies the hardware encoder.';
-
 /**
  * Applies defaults and cross-field rules. Returns every problem at once so the
  * caller can answer with one `parameter_invalid` listing all fields.
@@ -267,11 +264,6 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
   const video = value.video ?? {};
   const audio = value.audio ?? {};
   const trim = value.trim ?? {};
-
-  if (video.hwaccel !== undefined && video.hwaccel !== 'none') {
-    fields.push({ field: 'video.hwaccel', reason: 'hardware_not_available' });
-    hint = HARDWARE_HINT;
-  }
 
   const codec: VideoCodec = video.codec ?? DEFAULT_PARAMS.video.codec;
   const bitrate = video.bitrate ?? null;
@@ -361,7 +353,7 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
     params: {
       video: {
         codec,
-        hwaccel: 'none',
+        hwaccel: video.hwaccel ?? 'none',
         quality,
         bitrate,
         speed: video.speed ?? DEFAULT_PARAMS.video.speed,
