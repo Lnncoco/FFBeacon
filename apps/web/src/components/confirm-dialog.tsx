@@ -16,6 +16,7 @@ interface ConfirmDialogProps {
   names: string[];
   previews: TrialPreviewData[];
   provenance: Provenance;
+  metrics: boolean;
   creating: boolean;
   onClose: () => void;
   onConfirm: () => void;
@@ -30,6 +31,7 @@ export function ConfirmDialog({
   names,
   previews,
   provenance,
+  metrics,
   creating,
   onClose,
   onConfirm,
@@ -88,6 +90,11 @@ export function ConfirmDialog({
           <DialogDescription className="mt-1 text-meta text-muted-foreground">
             确认后将入队 {names.length} 个试编码任务，产物写入临时目录。
           </DialogDescription>
+          {metrics ? (
+            <p className="mt-1 text-2xs text-brand">
+              已勾选：完成后测量 SSIM/PSNR，会比平时多花一些时间。
+            </p>
+          ) : null}
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-5 py-4">

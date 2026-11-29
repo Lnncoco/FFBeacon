@@ -1,7 +1,8 @@
 import { MAX_TASK_LIMIT, type TaskStatus, type TaskSummary } from '@ffbeacon/contract';
-import { InboxIcon, Trash2 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { InboxIcon, Plus, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
   Table,
@@ -14,7 +15,7 @@ import {
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { isFinishingPhase } from '../lib/taskPhase';
-import { Dot, type DotTone } from './layout';
+import { Dot, type DotTone, EmptyState } from './layout';
 import { formatBytes, formatDuration } from './source-panel';
 
 interface TaskQueueProps {
@@ -29,7 +30,9 @@ interface TaskQueueProps {
   onOpen: (id: string) => void;
   onCompare: (id: string) => void;
   onCancel: (id: string) => void;
+  onCancelMany: (ids: string[]) => void;
   onCleanup: () => void;
+  onNew: () => void;
   cancelling: ReadonlySet<string>;
   cleaning: boolean;
 }
@@ -83,11 +86,24 @@ export function TaskQueue({
   onOpen,
   onCompare,
   onCancel,
+  onCancelMany,
   onCleanup,
+  onNew,
   cancelling,
   cleaning,
 }: TaskQueueProps) {
   const [filter, setFilter] = useState<QueueFilter>('all');
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());
+
+  // A finished-and-vanished row must not linger in the batch selection.
+  useEffect(() => {
+    setSelected((current) => {
+      const alive = new Set(tasks.map((task) => task.id));
+      const next = new Set([...current].filter((id) => alive.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [tasks]);
 
   const counts = useMemo(
     () => ({
@@ -128,6 +144,39 @@ export function TaskQueue({
     ['problem', '异常'],
   ] as const;
 
+  const visibleIds = visible.map((task) => task.id);
+  const allVisibleSelected = visibleIds.length > 0 && visibleIds.every((id) => selected.has(id));
+  const cancellableSelected = [...selected].filter((id) => {
+    const task = tasks.find((item) => item.id === id);
+    return task?.status === 'queued' || task?.status === 'running';
+  });
+
+  const toggleSelectAll = (): void => {
+    setSelected((current) => {
+      const next = new Set(current);
+      for (const id of visibleIds) {
+        if (allVisibleSelected) {
+          next.delete(id);
+        } else {
+          next.add(id);
+        }
+      }
+      return next;
+    });
+  };
+
+  const toggleSelected = (id: string, checked: boolean): void => {
+    setSelected((current) => {
+      const next = new Set(current);
+      if (checked) {
+        next.add(id);
+      } else {
+        next.delete(id);
+      }
+      return next;
+    });
+  };
+
   return (
     <section className="overflow-hidden rounded-xl border bg-card">
       <header className="flex min-h-[48px] flex-wrap items-center gap-3 border-b px-4 py-2">
@@ -166,6 +215,26 @@ export function TaskQueue({
           <TooltipTrigger asChild>
             <span>
               <Button
+                variant={selecting ? 'outline' : 'ghost'}
+                size="xs"
+                aria-pressed={selecting}
+                onClick={() => {
+                  setSelecting((value) => !value);
+                  setSelected(new Set());
+                }}
+              >
+                {selecting ? '完成' : '选择'}
+              </Button>
+            </span>
+          </TooltipTrigger>
+          <TooltipContent>
+            {selecting ? '退出批量选择' : '批量选择任务（只在选中后出现操作条）'}
+          </TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span>
+              <Button
                 variant="ghost"
                 size="icon-sm"
                 aria-label="清理临时产物"
@@ -186,6 +255,37 @@ export function TaskQueue({
         </Tooltip>
       </header>
 
+      {selecting && selected.size > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 border-b bg-muted/40 px-4 py-2 text-meta">
+          <span>
+            已选 <b className="font-mono text-foreground">{selected.size}</b> 个
+          </span>
+          <Button variant="ghost" size="xs" onClick={() => setSelected(new Set())}>
+            取消选择
+          </Button>
+          <div className="flex-1" />
+          <Button
+            variant="ghost"
+            size="xs"
+            className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+            disabled={cancellableSelected.length === 0 || offline}
+            title={
+              cancellableSelected.length === 0
+                ? '选中的任务里没有可取消的（仅排队/运行可取消）'
+                : '取消选中的排队/运行任务'
+            }
+            onClick={() => {
+              onCancelMany(cancellableSelected);
+              setSelected(new Set());
+            }}
+          >
+            {cancellableSelected.length > 0
+              ? `取消任务（${cancellableSelected.length}）`
+              : '取消任务'}
+          </Button>
+        </div>
+      ) : null}
+
       {loading && tasks.length === 0 ? (
         <div className="space-y-0" role="status" aria-busy="true" aria-label="任务载入中">
           {[0, 1, 2, 3].map((row) => (
@@ -200,25 +300,48 @@ export function TaskQueue({
           ))}
         </div>
       ) : tasks.length === 0 ? (
-        <div className="flex flex-col items-center px-5 py-14 text-center">
-          <span className="grid size-10 place-items-center rounded-full border bg-muted text-muted-foreground">
-            <InboxIcon className="size-5" aria-hidden="true" />
-          </span>
-          <p className="mt-3 text-body font-medium">队列为空</p>
-          <p className="mt-1 max-w-[360px] text-meta leading-relaxed text-muted-foreground">
-            新建任务后，进度、结果与待确认的草稿会出现在这里。
-          </p>
-        </div>
+        <EmptyState
+          icon={<InboxIcon className="size-5" aria-hidden="true" />}
+          title="队列为空"
+          hint="新建任务后，进度、结果与待确认的草稿会出现在这里。"
+          action={
+            <Button size="sm" className="gap-1.5" onClick={onNew}>
+              <Plus />
+              新建任务
+            </Button>
+          }
+        />
       ) : visible.length === 0 ? (
-        <p className="px-5 py-12 text-center text-meta text-muted-foreground">
-          这个范围里没有任务。
-        </p>
+        <EmptyState
+          title="这个范围里没有任务"
+          hint="切换筛选，或新建一个试编码。"
+          action={
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" onClick={() => setFilter('all')}>
+                查看全部
+              </Button>
+              <Button size="sm" className="gap-1.5" onClick={onNew}>
+                <Plus />
+                新建任务
+              </Button>
+            </div>
+          }
+        />
       ) : (
         <div>
           <Table className="min-w-[720px]">
             <TableHeader>
               <TableRow className="hover:bg-transparent">
-                <TableHead className="w-[112px] pl-4">状态</TableHead>
+                {selecting ? (
+                  <TableHead className="w-10 pl-4">
+                    <Checkbox
+                      checked={allVisibleSelected}
+                      onCheckedChange={toggleSelectAll}
+                      aria-label="全选当前列表"
+                    />
+                  </TableHead>
+                ) : null}
+                <TableHead className={selecting ? 'w-[112px]' : 'w-[112px] pl-4'}>状态</TableHead>
                 <TableHead>任务</TableHead>
                 <TableHead className="hidden w-[196px] md:table-cell">进度</TableHead>
                 <TableHead className="hidden w-[96px] md:table-cell">体积</TableHead>
@@ -232,6 +355,9 @@ export function TaskQueue({
                   task={task}
                   position={positions.get(task.id) ?? null}
                   offline={offline}
+                  selecting={selecting}
+                  selected={selected.has(task.id)}
+                  onSelect={(checked) => toggleSelected(task.id, checked)}
                   onOpen={onOpen}
                   onCompare={onCompare}
                   onCancel={onCancel}
@@ -262,6 +388,9 @@ function TaskRow({
   task,
   position,
   offline,
+  selecting,
+  selected,
+  onSelect,
   onOpen,
   onCompare,
   onCancel,
@@ -270,6 +399,9 @@ function TaskRow({
   task: TaskSummary;
   position: number | null;
   offline: boolean;
+  selecting: boolean;
+  selected: boolean;
+  onSelect: (checked: boolean) => void;
   onOpen: (id: string) => void;
   onCompare: (id: string) => void;
   onCancel: (id: string) => void;
@@ -280,8 +412,19 @@ function TaskRow({
   const interrupted = task.status === 'failed' && task.error_code === 'interrupted';
 
   return (
-    <TableRow className={`group hover:bg-accent ${rowAccent(task)}`}>
-      <TableCell className="py-2.5 pl-4">
+    <TableRow
+      className={`group hover:bg-accent ${rowAccent(task)} ${selected ? 'bg-brand/5' : ''}`}
+    >
+      {selecting ? (
+        <TableCell className="py-2.5 pl-4">
+          <Checkbox
+            checked={selected}
+            onCheckedChange={(checked) => onSelect(checked === true)}
+            aria-label={`选择 ${task.source_name ?? task.id}`}
+          />
+        </TableCell>
+      ) : null}
+      <TableCell className={selecting ? 'py-2.5' : 'py-2.5 pl-4'}>
         <span className={`flex items-center gap-2 text-body-sm ${STATUS_TONE[task.status]}`}>
           <Dot tone={STATUS_DOT[task.status]} />
           <span className="truncate">
@@ -297,8 +440,13 @@ function TaskRow({
           title={`${task.id} · 打开详情`}
           onClick={() => onOpen(task.id)}
         >
-          <span className="block truncate text-body font-medium">
-            {task.source_name ?? task.id}
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate text-body font-medium">{task.source_name ?? task.id}</span>
+            {task.params_label === null ? null : (
+              <span className="shrink-0 rounded border bg-muted px-1.5 py-px font-mono text-2xs text-muted-foreground">
+                {task.params_label}
+              </span>
+            )}
           </span>
           <span className="block truncate font-mono text-2xs text-muted-foreground">
             {task.id}

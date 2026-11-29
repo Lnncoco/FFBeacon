@@ -111,6 +111,38 @@ export function Pill({ tone, children }: { tone: PillTone; children: ReactNode }
   );
 }
 
+/**
+ * Shared empty state: icon, one-line title, one honest hint and (when the
+ * situation allows) the next action. Used wherever "nothing here" should lead
+ * somewhere instead of ending the page.
+ */
+export function EmptyState({
+  icon,
+  title,
+  hint,
+  action,
+}: {
+  icon?: ReactNode;
+  title: string;
+  hint?: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-col items-center px-5 py-14 text-center">
+      {icon ? (
+        <span className="grid size-10 place-items-center rounded-full border bg-muted text-muted-foreground">
+          {icon}
+        </span>
+      ) : null}
+      <p className={cn('text-body font-medium', icon && 'mt-3')}>{title}</p>
+      {hint ? (
+        <p className="mt-1 max-w-[380px] text-meta leading-relaxed text-muted-foreground">{hint}</p>
+      ) : null}
+      {action ? <div className="mt-4">{action}</div> : null}
+    </div>
+  );
+}
+
 const DOT_TONE = {
   live: 'bg-brand',
   ok: 'bg-success',

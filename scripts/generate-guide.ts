@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path';
 
 const root = resolve(import.meta.dir, '..');
 const source = join(root, 'docs', 'ffmpeg.md');
-const outDir = join(root, 'apps', 'ffbeacon', 'embed', 'guide');
+const outDir = join(root, 'apps', 'core', 'embed', 'guide');
 
 const MARKER = '<!-- Generated from docs/ffmpeg.md by scripts/generate-guide.ts. Do not edit. -->';
 
@@ -73,15 +73,23 @@ function filterSection(block: Block, keywords: string): string {
   return kept.join('\n').trimEnd();
 }
 
-const sections: Array<{ name: string; parts: string[] }> = [
-  { name: 'codecs', parts: ['1', '5', '5.1', '5.2', '5.3', '5.5'] },
-  { name: 'quality', parts: ['5.1', '6.3', '9'] },
-  { name: 'speed', parts: ['5.3', '7'] },
-  { name: 'containers', parts: ['5.4'] },
-  { name: 'hdr', parts: ['4', '4.1', '4.2', '4.3', '4.4'] },
-  { name: 'audio', parts: ['2:音轨|音频', '5.4'] },
-  { name: 'subtitles', parts: ['2:字幕', '5.4'] },
-  { name: 'troubleshooting', parts: ['8'] },
+/**
+ * Relative links such as `[spec.md](spec.md)` point at repo docs that are not
+ * shipped in `embed/`; keep the label, drop the dead href.
+ */
+function stripRelativeLinks(markdown: string): string {
+  return markdown.replace(/\[([^\]]+)\]\((?!https?:\/\/)([^)\s]+)\)/g, '$1');
+}
+
+const sections: Array<{ name: string; title: string; parts: string[] }> = [
+  { name: 'codecs', title: '编码器选择', parts: ['1', '5', '5.1', '5.2', '5.3', '5.5'] },
+  { name: 'quality', title: '画质与 CRF', parts: ['5.1', '6.3', '9'] },
+  { name: 'speed', title: '编码速度', parts: ['5.3', '7'] },
+  { name: 'containers', title: '封装与兼容', parts: ['5.4'] },
+  { name: 'hdr', title: 'HDR 与色调映射', parts: ['4', '4.1', '4.2', '4.3', '4.4'] },
+  { name: 'audio', title: '音频', parts: ['2:音轨|音频', '5.4'] },
+  { name: 'subtitles', title: '字幕', parts: ['2:字幕', '5.4'] },
+  { name: 'troubleshooting', title: '故障排查', parts: ['8'] },
 ];
 
 const markdown = readFileSync(source, 'utf8');
@@ -98,12 +106,26 @@ for (const section of sections) {
       throw new Error(`docs/ffmpeg.md has no section ${key} (needed by guide/${section.name})`);
     }
     body.push(
-      keyword === undefined ? block.lines.join('\n').trimEnd() : filterSection(block, keyword),
+      keyword === undefined
+        ? stripRelativeLinks(block.lines.join('\n').trimEnd())
+        : stripRelativeLinks(filterSection(block, keyword)),
     );
   }
   const file = [MARKER, `# ffmpeg guide: ${section.name}`, '', body.join('\n\n'), ''].join('\n');
   writeFileSync(join(outDir, `${section.name}.md`), file);
   written.push(`${section.name}.md`);
 }
+
+// The web entry list: its presence is what tells the UI the guide was built.
+writeFileSync(
+  join(outDir, 'index.json'),
+  `${JSON.stringify(
+    {
+      sections: sections.map((section) => ({ name: section.name, title: section.title })),
+    },
+    null,
+    2,
+  )}\n`,
+);
 
 console.log(`generated guide sections: ${written.join(', ')} -> ${outDir}`);

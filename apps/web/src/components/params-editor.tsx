@@ -21,6 +21,7 @@ import { Slider } from '@/components/ui/slider';
 import { Switch } from '@/components/ui/switch';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import {
+  AUDIO_CHANNELS_LABEL,
   AUDIO_CODEC_LABEL,
   AUDIO_MODE_LABEL,
   advancedFieldCount,
@@ -55,10 +56,24 @@ interface ParamsEditorProps {
   provenance: Provenance;
   issues: DraftIssue[];
   onChange: (patch: DraftPatch, keys: string[]) => void;
+  /** Audio streams of the probed source; omitted for batches/unknown. */
+  audioTracks?: readonly {
+    codec: string | null;
+    channels: number | null;
+    language: string | null;
+  }[];
 }
 
-export function ParamsEditor({ draft, provenance, issues, onChange }: ParamsEditorProps) {
+export function ParamsEditor({
+  draft,
+  provenance,
+  issues,
+  onChange,
+  audioTracks,
+}: ParamsEditorProps) {
   const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [lastEncodeMode, setLastEncodeMode] = useState<'quality' | 'bitrate' | 'target'>('quality');
+  const encodeMode = draft.mode === 'copy' ? lastEncodeMode : draft.mode;
   const qualityMax = draft.mode === 'quality' ? crfMax(draft) : 0;
   const advancedCount = advancedFieldCount(draft);
 
@@ -117,6 +132,7 @@ export function ParamsEditor({ draft, provenance, issues, onChange }: ParamsEdit
           <ToggleGroup
             type="single"
             value={draft.codec}
+            disabled={draft.mode === 'copy'}
             onValueChange={(value) => {
               if (value !== '') {
                 changeCodec(value as ParamsDraft['codec']);
@@ -138,7 +154,8 @@ export function ParamsEditor({ draft, provenance, issues, onChange }: ParamsEdit
 
         <FieldBlock label="分辨率" source={provenance['video.resolution']}>
           <Select
-            value={draft.resolution}
+            value={draft.mode === 'copy' ? 'source' : draft.resolution}
+            disabled={draft.mode === 'copy'}
             onValueChange={(value) =>
               onChange({ resolution: value as ParamsDraft['resolution'] }, ['video.resolution'])
             }
@@ -159,6 +176,7 @@ export function ParamsEditor({ draft, provenance, issues, onChange }: ParamsEdit
         <FieldBlock label="编码速度" source={provenance['video.speed']}>
           <Select
             value={draft.speed}
+            disabled={draft.mode === 'copy'}
             onValueChange={(value) =>
               onChange({ speed: value as ParamsDraft['speed'] }, ['video.speed'])
             }
@@ -179,107 +197,191 @@ export function ParamsEditor({ draft, provenance, issues, onChange }: ParamsEdit
 
       <section className="rounded-lg border bg-muted/30 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <FieldLabel label="画质" source={provenance['video.quality']} />
+          <FieldLabel
+            label="视频处理"
+            source={provenance['video.mode'] ?? provenance['video.quality']}
+          />
           <ToggleGroup
             type="single"
-            value={draft.mode}
+            value={draft.mode === 'copy' ? 'copy' : 'encode'}
             onValueChange={(value) => {
-              if (value === 'quality' || value === 'bitrate') {
-                onChange({ mode: value }, [
-                  value === 'quality' ? 'video.quality' : 'video.bitrate',
+              if (value === 'copy') {
+                onChange(
+                  { mode: 'copy', resolution: 'source', fpsText: '', pixelFormat: 'yuv420p' },
+                  ['video.mode', 'video.resolution', 'video.fps', 'video.pixel_format'],
+                );
+                return;
+              }
+              if (value === 'encode' && draft.mode === 'copy') {
+                onChange({ mode: encodeMode }, [
+                  encodeMode === 'quality'
+                    ? 'video.quality'
+                    : encodeMode === 'bitrate'
+                      ? 'video.bitrate'
+                      : 'target_size_mb',
                 ]);
               }
             }}
             variant="outline"
             size="sm"
             spacing={0}
-            className="w-[188px]"
-            aria-label="压缩方式"
+            className="w-[220px]"
+            aria-label="视频处理"
           >
-            <ToggleGroupItem value="quality" className="flex-1 px-2 text-meta">
-              质量 CRF
+            <ToggleGroupItem value="copy" className="flex-1 px-2 text-meta">
+              直通复制
             </ToggleGroupItem>
-            <ToggleGroupItem value="bitrate" className="flex-1 px-2 text-meta">
-              目标码率
+            <ToggleGroupItem value="encode" className="flex-1 px-2 text-meta">
+              重新编码
             </ToggleGroupItem>
           </ToggleGroup>
         </div>
 
-        {draft.mode === 'quality' ? (
-          <>
-            <div className="mt-3 flex items-center gap-2.5">
-              <Button
-                variant="outline"
-                size="icon-sm"
-                aria-label="降低 CRF（更清晰）"
-                onClick={() =>
-                  changeQuality(draft, -1, qualityMax, (qualityText) =>
-                    onChange({ qualityText }, ['video.quality']),
-                  )
-                }
-              >
-                <Minus />
-              </Button>
-              <input
-                aria-label="CRF"
-                aria-invalid={issueOf('video.quality') !== undefined}
-                inputMode="numeric"
-                value={draft.qualityText}
-                onChange={(event) =>
-                  onChange({ qualityText: event.target.value }, ['video.quality'])
-                }
-                className="w-16 rounded-md bg-transparent text-center font-mono text-[30px] leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              <Button
-                variant="outline"
-                size="icon-sm"
-                aria-label="提高 CRF（更省空间）"
-                onClick={() =>
-                  changeQuality(draft, 1, qualityMax, (qualityText) =>
-                    onChange({ qualityText }, ['video.quality']),
-                  )
-                }
-              >
-                <Plus />
-              </Button>
-              <span className="ml-auto font-mono text-meta text-muted-foreground">
-                0–{qualityMax}
-              </span>
-            </div>
-            <Slider
-              aria-label="CRF 滑杆"
-              min={0}
-              max={qualityMax}
-              step={1}
-              value={[Number(draft.qualityText) || 0]}
-              onValueChange={([next]) =>
-                onChange({ qualityText: String(next ?? 0) }, ['video.quality'])
-              }
-              className="mt-4"
-            />
-            <div className="mt-2 flex justify-between text-2xs text-muted-foreground">
-              <span>更清晰</span>
-              <span>更省空间</span>
-            </div>
-            {issueOf('video.quality') ? <IssueText>{issueOf('video.quality')}</IssueText> : null}
-          </>
+        {draft.mode === 'copy' ? (
+          <p className="mt-3 text-meta leading-relaxed text-muted-foreground">
+            直通复制：视频流原样保留，不重编码，画质与原片一致；分辨率、编码、画质与速度不可调。
+            裁剪与音频设置仍会应用，视频滤镜不会生效。
+          </p>
         ) : (
-          <div className="mt-3">
-            <div className="flex items-center gap-2.5">
-              <input
-                aria-label="目标码率 kbps"
-                aria-invalid={issueOf('video.bitrate') !== undefined}
-                inputMode="decimal"
-                value={draft.bitrateText}
-                onChange={(event) =>
-                  onChange({ bitrateText: event.target.value }, ['video.bitrate'])
-                }
-                className="w-28 rounded-md bg-transparent font-mono text-[30px] leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              />
-              <span className="font-mono text-meta text-muted-foreground">kbps</span>
+          <>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-dashed pt-3">
+              <span className="text-meta text-muted-foreground">码控方式</span>
+              <ToggleGroup
+                type="single"
+                value={draft.mode}
+                onValueChange={(value) => {
+                  if (value === 'quality' || value === 'bitrate' || value === 'target') {
+                    setLastEncodeMode(value);
+                    onChange({ mode: value }, [
+                      value === 'quality'
+                        ? 'video.quality'
+                        : value === 'bitrate'
+                          ? 'video.bitrate'
+                          : 'target_size_mb',
+                    ]);
+                  }
+                }}
+                variant="outline"
+                size="sm"
+                spacing={0}
+                className="w-[264px]"
+                aria-label="码控方式"
+              >
+                <ToggleGroupItem value="quality" className="flex-1 px-2 text-meta">
+                  质量 CRF
+                </ToggleGroupItem>
+                <ToggleGroupItem value="bitrate" className="flex-1 px-2 text-meta">
+                  目标码率
+                </ToggleGroupItem>
+                <ToggleGroupItem value="target" className="flex-1 px-2 text-meta">
+                  目标体积
+                </ToggleGroupItem>
+              </ToggleGroup>
             </div>
-            {issueOf('video.bitrate') ? <IssueText>{issueOf('video.bitrate')}</IssueText> : null}
-          </div>
+
+            {draft.mode === 'quality' ? (
+              <>
+                <div className="mt-3 flex items-center gap-2.5">
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label="降低 CRF（更清晰）"
+                    onClick={() =>
+                      changeQuality(draft, -1, qualityMax, (qualityText) =>
+                        onChange({ qualityText }, ['video.quality']),
+                      )
+                    }
+                  >
+                    <Minus />
+                  </Button>
+                  <input
+                    aria-label="CRF"
+                    aria-invalid={issueOf('video.quality') !== undefined}
+                    inputMode="numeric"
+                    value={draft.qualityText}
+                    onChange={(event) =>
+                      onChange({ qualityText: event.target.value }, ['video.quality'])
+                    }
+                    className="w-16 rounded-md bg-transparent text-center font-mono text-[30px] leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  <Button
+                    variant="outline"
+                    size="icon-sm"
+                    aria-label="提高 CRF（更省空间）"
+                    onClick={() =>
+                      changeQuality(draft, 1, qualityMax, (qualityText) =>
+                        onChange({ qualityText }, ['video.quality']),
+                      )
+                    }
+                  >
+                    <Plus />
+                  </Button>
+                  <span className="ml-auto font-mono text-meta text-muted-foreground">
+                    0–{qualityMax}
+                  </span>
+                </div>
+                <Slider
+                  aria-label="CRF 滑杆"
+                  min={0}
+                  max={qualityMax}
+                  step={1}
+                  value={[Number(draft.qualityText) || 0]}
+                  onValueChange={([next]) =>
+                    onChange({ qualityText: String(next ?? 0) }, ['video.quality'])
+                  }
+                  className="mt-4"
+                />
+                <div className="mt-2 flex justify-between text-2xs text-muted-foreground">
+                  <span>更清晰</span>
+                  <span>更省空间</span>
+                </div>
+                {issueOf('video.quality') ? (
+                  <IssueText>{issueOf('video.quality')}</IssueText>
+                ) : null}
+              </>
+            ) : draft.mode === 'bitrate' ? (
+              <div className="mt-3">
+                <div className="flex items-center gap-2.5">
+                  <input
+                    aria-label="目标码率 kbps"
+                    aria-invalid={issueOf('video.bitrate') !== undefined}
+                    inputMode="decimal"
+                    value={draft.bitrateText}
+                    onChange={(event) =>
+                      onChange({ bitrateText: event.target.value }, ['video.bitrate'])
+                    }
+                    className="w-28 rounded-md bg-transparent font-mono text-[30px] leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  <span className="font-mono text-meta text-muted-foreground">kbps</span>
+                </div>
+                {issueOf('video.bitrate') ? (
+                  <IssueText>{issueOf('video.bitrate')}</IssueText>
+                ) : null}
+              </div>
+            ) : draft.mode === 'target' ? (
+              <div className="mt-3">
+                <div className="flex items-center gap-2.5">
+                  <input
+                    aria-label="目标体积 MB"
+                    aria-invalid={issueOf('target_size_mb') !== undefined}
+                    inputMode="decimal"
+                    value={draft.targetSizeText}
+                    onChange={(event) =>
+                      onChange({ targetSizeText: event.target.value }, ['target_size_mb'])
+                    }
+                    className="w-24 rounded-md bg-transparent font-mono text-[30px] leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  <span className="font-mono text-meta text-muted-foreground">MB</span>
+                </div>
+                <p className="mt-2 text-2xs text-muted-foreground">
+                  两遍编码按目标体积分配码率，会先扣除音频与封装开销；需要已知时长。
+                </p>
+                {issueOf('target_size_mb') ? (
+                  <IssueText>{issueOf('target_size_mb')}</IssueText>
+                ) : null}
+              </div>
+            ) : null}
+          </>
         )}
       </section>
 
@@ -307,6 +409,31 @@ export function ParamsEditor({ draft, provenance, issues, onChange }: ParamsEdit
             ))}
           </ToggleGroup>
         </div>
+
+        {draft.audioMode !== 'none' && audioTracks !== undefined && audioTracks.length > 1 ? (
+          <div className="mt-3 space-y-1.5">
+            <FieldLabel label="音轨" source={provenance['audio.track']} />
+            <Select
+              value={draft.audioTrackText === '' ? 'auto' : draft.audioTrackText}
+              onValueChange={(value) =>
+                onChange({ audioTrackText: value === 'auto' ? '' : value }, ['audio.track'])
+              }
+            >
+              <SelectTrigger aria-label="音轨" className="w-full text-meta sm:w-[340px]">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="auto">默认（第 1 条）</SelectItem>
+                {audioTracks.map((track, index) => (
+                  <SelectItem key={String(index)} value={String(index)}>
+                    {`#${index + 1} ${track.codec ?? '—'}${track.channels === null ? '' : ` ${track.channels}ch`}${track.language === null ? '' : ` · ${track.language}`}`}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            {issueOf('audio.track') ? <IssueText>{issueOf('audio.track')}</IssueText> : null}
+          </div>
+        ) : null}
 
         {draft.audioMode === 'encode' ? (
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -345,11 +472,56 @@ export function ParamsEditor({ draft, provenance, issues, onChange }: ParamsEdit
                   onChange={(event) =>
                     onChange({ audioBitrateText: event.target.value }, ['audio.bitrate'])
                   }
-                  className="w-28 font-mono text-meta"
+                  className="w-28 font-mono text-meta!"
                 />
                 <span className="font-mono text-meta text-muted-foreground">kbps</span>
               </div>
               {issueOf('audio.bitrate') ? <IssueText>{issueOf('audio.bitrate')}</IssueText> : null}
+            </div>
+            <div className="space-y-1.5">
+              <FieldLabel label="声道" source={provenance['audio.channels']} />
+              <ToggleGroup
+                type="single"
+                value={draft.audioChannels}
+                onValueChange={(value) => {
+                  if (value !== '') {
+                    onChange({ audioChannels: value as ParamsDraft['audioChannels'] }, [
+                      'audio.channels',
+                    ]);
+                  }
+                }}
+                variant="outline"
+                size="sm"
+                spacing={0}
+                className="w-full"
+                aria-label="声道"
+              >
+                {(['source', 'mono', 'stereo'] as const).map((value) => (
+                  <ToggleGroupItem key={value} value={value} className="flex-1 px-2 text-meta">
+                    {AUDIO_CHANNELS_LABEL[value]}
+                  </ToggleGroupItem>
+                ))}
+              </ToggleGroup>
+            </div>
+            <div className="space-y-1.5">
+              <FieldLabel label="采样率" source={provenance['audio.sample_rate']} />
+              <div className="flex items-center gap-2">
+                <Input
+                  aria-label="采样率 Hz"
+                  aria-invalid={issueOf('audio.sample_rate') !== undefined}
+                  inputMode="numeric"
+                  value={draft.audioSampleRateText}
+                  placeholder="跟随源"
+                  onChange={(event) =>
+                    onChange({ audioSampleRateText: event.target.value }, ['audio.sample_rate'])
+                  }
+                  className="w-28 font-mono text-meta!"
+                />
+                <span className="font-mono text-meta text-muted-foreground">Hz</span>
+              </div>
+              {issueOf('audio.sample_rate') ? (
+                <IssueText>{issueOf('audio.sample_rate')}</IssueText>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -580,7 +752,7 @@ function AdvancedText({
         value={value}
         placeholder={placeholder}
         onChange={(event) => onChange(event.target.value)}
-        className="font-mono text-meta"
+        className="font-mono text-meta!"
       />
       {issue ? <IssueText>{issue}</IssueText> : null}
     </div>
@@ -604,7 +776,7 @@ function AdvancedSelect({
     <div className="space-y-1.5">
       <FieldLabel label={label} source={source} />
       <Select value={value} onValueChange={onChange}>
-        <SelectTrigger aria-label={label} className="w-full text-meta">
+        <SelectTrigger aria-label={label} className="w-full text-meta!">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>

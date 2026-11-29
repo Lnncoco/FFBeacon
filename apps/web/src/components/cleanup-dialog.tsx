@@ -1,5 +1,5 @@
 import type { TmpCleanupMode } from '@ffbeacon/contract';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -11,7 +11,8 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
-import type { ApiError } from '../lib/api';
+import { type ApiError, fetchTmpUsage } from '../lib/api';
+import { formatBytes } from './source-panel';
 
 interface CleanupDialogProps {
   cleaning: boolean;
@@ -24,18 +25,35 @@ const SCOPES: { mode: TmpCleanupMode; title: string; detail: string }[] = [
   {
     mode: 'retention',
     title: '过期产物',
-    detail: '每个分组保留最新一次完成的结果；草稿引用、排队与运行中的产物不动。',
+    detail: '每个分组保留最新一次完成的结果；固定产物、草稿引用、排队与运行中的产物始终保留。',
   },
   {
     mode: 'all',
     title: '全部产物',
-    detail: '只保留草稿引用、排队与运行中的产物，其余全部删除。',
+    detail: '只保留固定产物、草稿引用、排队与运行中的产物，其余全部删除。',
   },
 ];
 
 /** Scope picker before the manual temp sweep; deleting never touches pinned files. */
 export function CleanupDialog({ cleaning, error, onClose, onConfirm }: CleanupDialogProps) {
   const [mode, setMode] = useState<TmpCleanupMode>('retention');
+  const [usage, setUsage] = useState<{ used_bytes: number; limit_bytes: number } | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    void fetchTmpUsage()
+      .then((data) => {
+        if (live) {
+          setUsage(data);
+        }
+      })
+      .catch(() => {
+        // A missing footprint only hides one line; the sweep still works.
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
 
   return (
     <Dialog
@@ -55,7 +73,7 @@ export function CleanupDialog({ cleaning, error, onClose, onConfirm }: CleanupDi
             清理临时产物
           </DialogTitle>
           <DialogDescription className="mt-1 text-meta leading-relaxed text-muted-foreground">
-            删除符合范围的 trial 临时文件，删除后需要重新试编码生成。
+            删除符合范围的 trial 临时文件，删除后需要重新试编码生成；已固定的产物不会被清理。
           </DialogDescription>
         </DialogHeader>
 
@@ -71,6 +89,12 @@ export function CleanupDialog({ cleaning, error, onClose, onConfirm }: CleanupDi
               </AlertDescription>
             </Alert>
           ) : null}
+          <p className="text-2xs text-muted-foreground">
+            当前临时占用{' '}
+            {usage === null
+              ? '读取中…'
+              : `${formatBytes(usage.used_bytes)} / 上限 ${formatBytes(usage.limit_bytes)}`}
+          </p>
           <RadioGroup
             value={mode}
             onValueChange={(value) => setMode(value as TmpCleanupMode)}

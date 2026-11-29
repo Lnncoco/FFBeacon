@@ -1,4 +1,5 @@
-import type { SuggestData } from '@ffbeacon/contract';
+import type { SuggestData, SuggestReasonCode } from '@ffbeacon/contract';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -8,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import type { ApiError } from '../lib/api';
 import { describeExpanded } from '../lib/paramsDraft';
 import { Dot } from './layout';
 import { formatBytes, formatDuration } from './source-panel';
@@ -18,10 +20,19 @@ const TIER_LABEL: Record<SuggestData['tiers'][number]['tier'], string> = {
   small: '体积优先',
 };
 
+/** UI mapping of the controlled reason vocabulary (docs/design.md §7). */
+const REASON_LABEL: Record<SuggestReasonCode, string> = {
+  crf_quality: '保留接近源片的细节，优先画质。',
+  balanced_default: '体积与画质折中，适合当作默认选择。',
+  size_tradeoff: '牺牲部分细节，换取明显更小的体积。',
+  target_size: '两遍编码按目标体积分配码率，误差约 ±5%。',
+};
+
 interface AutoSuggestDialogProps {
   suggest: SuggestData;
   name: string;
   creating: boolean;
+  error: ApiError | null;
   onClose: () => void;
   onConfirm: () => void;
 }
@@ -29,12 +40,14 @@ interface AutoSuggestDialogProps {
 /**
  * The `trial --auto` gate: suggest's tiers with honest estimates, one trial
  * each after confirmation (docs/spec.md §5.2). Sizes and times are
- * approximations and always labelled as such.
+ * approximations and always labelled as such. A failed create keeps the sheet
+ * open with the error inline so the user can retry without regenerating.
  */
 export function AutoSuggestDialog({
   suggest,
   name,
   creating,
+  error,
   onClose,
   onConfirm,
 }: AutoSuggestDialogProps) {
@@ -64,6 +77,12 @@ export function AutoSuggestDialog({
         </DialogHeader>
 
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          {error !== null ? (
+            <Alert variant="destructive">
+              <AlertTitle>{error.message}</AlertTitle>
+              <AlertDescription className="break-all">{error.hint}</AlertDescription>
+            </Alert>
+          ) : null}
           {suggest.tiers.map((tier, index) => (
             <section
               key={tier.tier}
@@ -93,7 +112,13 @@ export function AutoSuggestDialog({
                   </div>
                 ))}
               </dl>
-              <p className="mt-2 text-meta leading-relaxed text-muted-foreground">{tier.reason}</p>
+              <p
+                className="mt-2 text-meta leading-relaxed text-muted-foreground"
+                title={tier.reason}
+              >
+                {REASON_LABEL[tier.reason_code] ?? tier.reason}
+                {tier.reason.includes('HDR') ? ' HDR 源将自动 tonemap 到 SDR。' : ''}
+              </p>
             </section>
           ))}
           <p className="text-2xs leading-relaxed text-muted-foreground">
@@ -106,7 +131,11 @@ export function AutoSuggestDialog({
             返回
           </Button>
           <Button size="sm" disabled={creating} onClick={onConfirm}>
-            {creating ? '创建中…' : `确认创建 ${suggest.tiers.length} 个试编码`}
+            {creating
+              ? '创建中…'
+              : error !== null
+                ? `重试创建 ${suggest.tiers.length} 个试编码`
+                : `确认创建 ${suggest.tiers.length} 个试编码`}
           </Button>
         </DialogFooter>
       </DialogContent>

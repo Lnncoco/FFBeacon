@@ -1,4 +1,9 @@
-import type { SettingsPatch, SettingsView } from '@ffbeacon/contract';
+import type {
+  DoctorData,
+  FfmpegInstallState,
+  SettingsPatch,
+  SettingsView,
+} from '@ffbeacon/contract';
 import { type ReactNode, useEffect, useId, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -14,7 +19,15 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
-import { type ApiError, fetchSettings, toApiError, updateSettings } from '../lib/api';
+import {
+  type ApiError,
+  fetchDoctor,
+  fetchFfmpegInstall,
+  fetchSettings,
+  startFfmpegInstall,
+  toApiError,
+  updateSettings,
+} from '../lib/api';
 
 export interface SettingsService {
   version: string;
@@ -25,6 +38,8 @@ export interface SettingsService {
 
 interface SettingsDialogProps {
   service: SettingsService | null;
+  ffmpegMissing: boolean;
+  onFfmpegChanged: () => void;
   onClose: () => void;
 }
 
@@ -43,7 +58,12 @@ const MIB = 1024 * 1024;
  * interfaces.md §8: the UI edits only the safe config keys. Execution limits
  * apply to the next queue pump; ffmpeg paths say `restart_required`.
  */
-export function SettingsDialog({ service, onClose }: SettingsDialogProps) {
+export function SettingsDialog({
+  service,
+  ffmpegMissing,
+  onFfmpegChanged,
+  onClose,
+}: SettingsDialogProps) {
   const [loaded, setLoaded] = useState<SettingsView | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [loadError, setLoadError] = useState<ApiError | null>(null);
@@ -142,6 +162,7 @@ export function SettingsDialog({ service, onClose }: SettingsDialogProps) {
                   placeholder="C:\ffmpeg\bin\ffprobe.exe"
                   onChange={(value) => setDraft({ ...draft, ffprobePath: value })}
                 />
+                <DoctorCard ffmpegMissing={ffmpegMissing} onFfmpegChanged={onFfmpegChanged} />
               </Section>
 
               <Separator />
@@ -233,6 +254,238 @@ export function SettingsDialog({ service, onClose }: SettingsDialogProps) {
       </DialogContent>
     </Dialog>
   );
+}
+
+/**
+ * On-demand capability check (plan.md M7 #6) plus the one-click fetch
+ * (docs/spec.md §5.8): not checked / checking / result, and while ffmpeg is
+ * missing an install button driven by the 500ms state poll.
+ */
+const INSTALLING_STAGES = new Set(['downloading', 'verifying', 'extracting']);
+
+function DoctorCard({
+  ffmpegMissing,
+  onFfmpegChanged,
+}: {
+  ffmpegMissing: boolean;
+  onFfmpegChanged: () => void;
+}) {
+  const [doctor, setDoctor] = useState<DoctorData | null>(null);
+  const [error, setError] = useState<ApiError | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [install, setInstall] = useState<FfmpegInstallState | null>(null);
+  const [starting, setStarting] = useState(false);
+
+  const check = async (): Promise<void> => {
+    setChecking(true);
+    setError(null);
+    try {
+      setDoctor(await fetchDoctor(true));
+    } catch (cause) {
+      setDoctor(null);
+      setError(toApiError(cause));
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  useEffect(() => {
+    let live = true;
+    void fetchFfmpegInstall()
+      .then((state) => {
+        if (live) {
+          setInstall(state);
+        }
+      })
+      .catch(() => {
+        // A dev build without the endpoint simply has no install row.
+      });
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  const installing = install !== null && INSTALLING_STAGES.has(install.stage);
+
+  // The poll intentionally uses the latest check() closure; the installing flag is its trigger.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: intentional closure
+  useEffect(() => {
+    if (!installing) {
+      return;
+    }
+    const timer = setInterval(() => {
+      void fetchFfmpegInstall()
+        .then((state) => {
+          setInstall(state);
+          if (state.stage === 'done') {
+            toast.success(
+              state.version === null ? 'ffmpeg 已安装' : `ffmpeg ${state.version} 已安装`,
+            );
+            void check();
+            // The app-level banner still says "missing" until info reloads.
+            onFfmpegChanged();
+          } else if (state.stage === 'error') {
+            toast.error('ffmpeg 获取失败', { description: state.error?.hint });
+          }
+        })
+        .catch(() => {
+          // Keep polling; a transient read failure is not the install state.
+        });
+    }, 500);
+    return () => clearInterval(timer);
+  }, [installing]);
+
+  const startInstall = async (): Promise<void> => {
+    setStarting(true);
+    try {
+      setInstall(await startFfmpegInstall());
+    } catch (cause) {
+      const failure = toApiError(cause);
+      toast.error(failure.message, { description: failure.hint });
+    } finally {
+      setStarting(false);
+    }
+  };
+
+  const verified = doctor?.encoders.filter((encoder) => encoder.verified) ?? [];
+  const failed = doctor?.encoders.filter((encoder) => !encoder.verified) ?? [];
+  const showInstall = (ffmpegMissing || install !== null) && doctor === null;
+
+  return (
+    <div className="rounded-lg border bg-muted/30 px-3 py-2.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-meta font-medium">本机能力</span>
+        <Button variant="outline" size="xs" disabled={checking} onClick={() => void check()}>
+          {checking ? '检测中…' : doctor === null ? '检测本机能力' : '重新检测'}
+        </Button>
+      </div>
+      {showInstall ? (
+        <div className="mt-2 rounded-md border border-dashed bg-card/60 px-2.5 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              size="xs"
+              variant={ffmpegMissing ? 'default' : 'outline'}
+              disabled={installing || starting}
+              onClick={() => void startInstall()}
+            >
+              {installing ? '获取中…' : '一键获取 ffmpeg'}
+            </Button>
+            <span className="text-2xs leading-relaxed text-muted-foreground">
+              {installLabel(install, ffmpegMissing)}
+            </span>
+          </div>
+          {install?.stage === 'error' && install.error !== null ? (
+            <p className="mt-1 break-all text-2xs leading-relaxed text-destructive">
+              {install.error.message} {install.error.hint}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
+      {error !== null ? (
+        <p className="mt-1.5 break-all text-2xs leading-relaxed text-destructive">
+          {error.message} {error.hint}
+        </p>
+      ) : doctor === null ? (
+        <p className="mt-1.5 text-2xs leading-relaxed text-muted-foreground">
+          检测 ffmpeg 版本、可用的软件/硬件编码器与滤镜；以一次真实单帧编码为准。
+        </p>
+      ) : (
+        <div className="mt-2 space-y-2 text-2xs">
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="shrink-0 text-muted-foreground">版本</span>
+            <span className="min-w-0 truncate font-mono text-foreground">
+              {doctor.ffmpeg.version ?? '版本未知'}
+            </span>
+          </div>
+          <div className="flex items-baseline justify-between gap-3">
+            <span className="shrink-0 text-muted-foreground">路径</span>
+            <span className="min-w-0 truncate font-mono text-foreground" title={doctor.ffmpeg.path}>
+              {doctor.ffmpeg.path}
+            </span>
+          </div>
+          <div>
+            <p className="text-muted-foreground">可用编码器</p>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {verified.length === 0 ? (
+                <span className="text-muted-foreground">无</span>
+              ) : (
+                verified.map((row) => (
+                  <span
+                    key={row.name}
+                    className="rounded border bg-card px-1.5 py-px font-mono text-2xs text-foreground"
+                    title={`${row.codec} · ${row.hwaccel}`}
+                  >
+                    {row.name}
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+          {failed.length > 0 ? (
+            <div>
+              <p className="text-muted-foreground">未通过（本机不可用）</p>
+              <div className="mt-1 flex flex-wrap gap-1">
+                {failed.map((row) => (
+                  <span
+                    key={row.name}
+                    className="rounded border border-border/60 bg-muted px-1.5 py-px font-mono text-2xs text-muted-foreground line-through decoration-muted-foreground/50"
+                    title={row.error ?? '单帧编码验证未通过'}
+                  >
+                    {row.name}
+                  </span>
+                ))}
+              </div>
+            </div>
+          ) : null}
+          <div>
+            <p className="text-muted-foreground">硬件加速</p>
+            <div className="mt-1 flex flex-wrap gap-1">
+              {doctor.hwaccels.length === 0 ? (
+                <span className="text-muted-foreground">无</span>
+              ) : (
+                doctor.hwaccels.map((name) => (
+                  <span
+                    key={name}
+                    className="rounded border bg-card px-1.5 py-px font-mono text-2xs text-foreground"
+                  >
+                    {name}
+                  </span>
+                ))
+              )}
+            </div>
+          </div>
+          <p className="text-muted-foreground">
+            {doctor.cached ? '缓存结果' : '刚检测'} · {formatStamp(doctor.verified_at)}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function installLabel(state: FfmpegInstallState | null, missing: boolean): string {
+  if (state === null || state.stage === 'idle') {
+    return missing ? '安装约 100–150 MB；下载后校验 sha256，再原子写入数据目录' : '';
+  }
+  switch (state.stage) {
+    case 'downloading':
+      return `下载中 ${state.percent ?? 0}%`;
+    case 'verifying':
+      return '校验 sha256…';
+    case 'extracting':
+      return '解压并写入数据目录…';
+    case 'done':
+      return state.version === null ? '已安装' : `已安装 ${state.version}`;
+    case 'error':
+      return '上次获取失败，可重试';
+    default:
+      return '';
+  }
+}
+
+function formatStamp(iso: string): string {
+  const date = new Date(iso);
+  return Number.isNaN(date.getTime()) ? iso : date.toLocaleString('zh-CN', { hour12: false });
 }
 
 function Section({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {

@@ -38,6 +38,8 @@ export const publicInfoSchema = z.object({
   commit: z.string().nullable().default(null),
   schema: z.literal(ENVELOPE_SCHEMA_VERSION),
   params_contract: z.number().int(),
+  /** False when this build/runtime shipped no web UI; `/` serves a placeholder. */
+  web_assets: z.boolean(),
   server: serverInfoSchema,
   counts: taskCountsSchema,
   ffmpeg: z.object({
@@ -62,6 +64,7 @@ export const infoDataSchema = z.object({
   schema: z.literal(ENVELOPE_SCHEMA_VERSION),
   params_contract: z.number().int(),
   seq: z.number().int().nonnegative(),
+  web_assets: z.boolean(),
   server: serverInfoSchema,
   ffmpeg: ffmpegInfoSchema,
   counts: taskCountsSchema,

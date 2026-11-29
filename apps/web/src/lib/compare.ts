@@ -1,6 +1,7 @@
 import {
   type ExpandedParams,
   expandedParamsSchema,
+  paramsLabel,
   type TaskDetail,
   type TaskKind,
   type TaskStatus,
@@ -27,6 +28,8 @@ export interface CompareEntry {
 export interface CompareColumn {
   id: string;
   label: string;
+  /** Server-derived phrase shared with the queue and detail pages. */
+  paramsLabel: string | null;
   status: TaskStatus;
   kind: TaskKind;
   /** A done trial can become a render draft; nothing else can. */
@@ -73,6 +76,7 @@ export function buildCompareColumns(entries: CompareEntry[]): CompareColumn[] {
       return {
         id: entry.id,
         label: `T${index + 1}`,
+        paramsLabel: paramsLabel(entry.detail?.params),
         status: entry.status,
         kind: entry.kind,
         canDerive: entry.status === 'done' && entry.kind === 'trial',

@@ -3,7 +3,7 @@
   "references": [
     { "path": "./packages/contract" },
     { "path": "./packages/ffmpeg" },
-    { "path": "./apps/ffbeacon" },
+    { "path": "./apps/core" },
     { "path": "./apps/web" }
   ]
 }

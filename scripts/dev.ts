@@ -1,6 +1,6 @@
 // Runs the API and the Vite UI together; whichever stops first takes the whole dev session down.
 const procs = [
-  Bun.spawn(['bun', 'run', '--no-orphans', '--cwd', 'apps/ffbeacon', 'dev'], {
+  Bun.spawn(['bun', 'run', '--no-orphans', '--cwd', 'apps/core', 'dev'], {
     stdio: ['inherit', 'inherit', 'inherit'],
   }),
   Bun.spawn(['bun', 'run', '--no-orphans', '--cwd', 'apps/web', 'dev'], {

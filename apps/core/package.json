@@ -1,0 +1,20 @@
+{
+  "name": "@ffbeacon/core",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "bun run src/main.ts serve --no-open",
+    "start": "bun run src/main.ts",
+    "build": "bun build --compile --outfile dist/ffbeacon.exe --asset ./embed ./src/main.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@ffbeacon/contract": "workspace:*",
+    "@ffbeacon/ffmpeg": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "commander": "15.1.0",
+    "hono": "4.13.19",
+    "open": "11.0.4"
+  }
+}

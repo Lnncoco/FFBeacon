@@ -7,6 +7,7 @@ import {
   findBuiltinPreset,
   PARAMS_CONTRACT,
   paramsInputSchema,
+  paramsLabel,
   QUALITY_DEFAULT,
   videoAdvancedSchema,
 } from '../src/index';
@@ -24,7 +25,14 @@ describe('params defaults (interface.md §5.1)', () => {
       return;
     }
     expect(result.params).toEqual(DEFAULT_PARAMS);
-    expect(result.params.audio).toEqual({ mode: 'encode', codec: 'aac', bitrate: 128000 });
+    expect(result.params.audio).toEqual({
+      mode: 'encode',
+      codec: 'aac',
+      bitrate: 128000,
+      channels: 'stereo',
+      sample_rate: null,
+      track: null,
+    });
     expect(result.params.trim).toEqual({ start_ms: 0, end_ms: null });
   });
 
@@ -292,5 +300,105 @@ describe('canonical params hashing', () => {
       expect(canonicalParamsJson(forward.params)).toBe(canonicalParamsJson(reversed.params));
     }
     expect(findBuiltinPreset('nope')).toBeUndefined();
+  });
+});
+
+describe('paramsLabel (docs/spec.md §3.11)', () => {
+  const base = { video: { codec: 'h264', quality: null, bitrate: null }, target_size_mb: null };
+
+  test('covers the three compression modes', () => {
+    expect(paramsLabel(base)).toBe('H.264 · 默认画质');
+    expect(paramsLabel({ ...base, video: { codec: 'h264', quality: 23, bitrate: null } })).toBe(
+      'H.264 · CRF 23',
+    );
+    expect(
+      paramsLabel({ ...base, video: { codec: 'hevc', quality: null, bitrate: 2_500_000 } }),
+    ).toBe('H.265 · 码率 2.5M');
+    expect(
+      paramsLabel({ ...base, video: { codec: 'h264', quality: null, bitrate: 8_000_000 } }),
+    ).toBe('H.264 · 码率 8M');
+    expect(paramsLabel({ ...base, target_size_mb: 500 })).toBe('H.264 · 目标 500MB');
+  });
+
+  test('is tolerant of missing or malformed params', () => {
+    expect(paramsLabel(null)).toBeNull();
+    expect(paramsLabel('nope')).toBeNull();
+    expect(paramsLabel({})).toBe('默认画质');
+  });
+});
+
+describe('video copy mode (docs/spec.md §4.2)', () => {
+  test('copy clears rate control and geometry', () => {
+    const result = expandParams({ video: { mode: 'copy', codec: 'hevc' }, container: 'mp4' });
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.params.video.mode).toBe('copy');
+    expect(result.params.video.quality).toBeNull();
+    expect(result.params.video.bitrate).toBeNull();
+    expect(result.params.video.resolution).toBe('source');
+    expect(result.params.target_size_mb).toBeNull();
+  });
+
+  test('copy rejects re-encode-only fields with a stable reason', () => {
+    const result = expandParams({
+      video: { mode: 'copy', quality: 23, resolution: '1080p', fps: 30 },
+      target_size_mb: 500,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    const reasons = result.fields.map((field) => `${field.field}:${field.reason}`);
+    expect(reasons).toContain('video.quality:not_applicable_when_copy');
+    expect(reasons).toContain('video.resolution:not_applicable_when_copy');
+    expect(reasons).toContain('video.fps:not_applicable_when_copy');
+    expect(reasons).toContain('target_size_mb:not_applicable_when_copy');
+  });
+
+  test('paramsLabel names copy and its container', () => {
+    expect(paramsLabel({ video: { mode: 'copy', codec: 'h264' }, container: 'mkv' })).toBe(
+      '直通 · MKV',
+    );
+  });
+});
+
+describe('audio options (docs/spec.md §4.2)', () => {
+  test('expands channels, sample rate and the track index', () => {
+    const result = expandParams({
+      audio: { channels: 'mono', sample_rate: 48000, track: 2 },
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    expect(result.params.audio).toMatchObject({
+      channels: 'mono',
+      sample_rate: 48000,
+      track: 2,
+    });
+  });
+
+  test('channels and sample rate are rejected outside encode', () => {
+    const result = expandParams({
+      audio: { mode: 'copy', channels: 'mono', sample_rate: 48000 },
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    const reasons = result.fields.map((field) => `${field.field}:${field.reason}`);
+    expect(reasons).toContain('audio.channels:not_applicable_when_not_encode');
+    expect(reasons).toContain('audio.sample_rate:not_applicable_when_not_encode');
+  });
+
+  test('a track index with audio none is rejected', () => {
+    const result = expandParams({ audio: { mode: 'none', track: 1 } });
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+    expect(result.fields.map((field) => field.reason)).toContain('not_applicable_when_audio_none');
   });
 });

@@ -50,6 +50,7 @@ function params(overrides: {
 }): CompileParams {
   return {
     video: {
+      mode: 'encode',
       codec: 'h264',
       hwaccel: 'none',
       quality: 23,
@@ -66,6 +67,9 @@ function params(overrides: {
       mode: 'encode',
       codec: 'aac',
       bitrate: 128000,
+      channels: 'stereo',
+      sample_rate: null,
+      track: null,
       ...overrides.audio,
     },
     container: overrides.container ?? 'mp4',
@@ -161,7 +165,7 @@ describe('trial compiler argv (design.md §6)', () => {
       quality_value: 23,
       speed_option: '-preset',
       speed_value: 'medium',
-      compiler_version: 2,
+      compiler_version: 4,
       ffmpeg_version: '9.0',
       capability_digest: null,
       filters: [],
@@ -786,5 +790,78 @@ describe('progress parsing (design.md §6)', () => {
     expect(parseSpeed('2.10x')).toBe(2.1);
     expect(parseSpeed('N/A')).toBeNull();
     expect(parseSpeed('fast')).toBeNull();
+  });
+});
+
+describe('trial compiler copy mode (docs/spec.md §4.2)', () => {
+  test('copy remuxes the source stream with no re-encode flags', () => {
+    const argv = argvOf(params({ video: { mode: 'copy', quality: null, bitrate: null } }), {});
+    const flags = pairs(argv);
+    expect(flags).toContainEqual(['-c:v', 'copy']);
+    expect(argv).not.toContain('-vf');
+    expect(argv).not.toContain('-crf');
+    expect(argv).not.toContain('-pix_fmt');
+    expect(flags).toContainEqual(['-f', 'mp4']);
+  });
+
+  test('copy validates the source codec against the container, not the picker', () => {
+    const result = compile(params({ video: { mode: 'copy', quality: null, bitrate: null } }), {
+      video_codec: 'vp9',
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error.code).toBe('container_incompatible');
+      expect(result.error.details).toMatchObject({ video_codec: 'vp9', container: 'mp4' });
+    }
+  });
+
+  test('copy compiles even when the encoder picker would be unavailable', () => {
+    const result = compile(params({ video: { mode: 'copy', codec: 'av1', quality: null } }), {});
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(pairs(result.argv)).toContainEqual(['-c:v', 'copy']);
+      expect(result.compiled.encoder).toBe('copy');
+    }
+  });
+});
+
+describe('trial compiler audio options (docs/spec.md §4.2)', () => {
+  test('channels, sample rate and track map to -ac/-ar/-map', () => {
+    const result = compile(params({ audio: { channels: 'mono', sample_rate: 48000, track: 1 } }), {
+      audio: [
+        { codec: 'aac', bitrate: 128000 },
+        { codec: 'aac', bitrate: 96000 },
+      ],
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+    const flags = pairs(result.argv);
+    expect(flags).toContainEqual(['-ac', '1']);
+    expect(flags).toContainEqual(['-ar', '48000']);
+    expect(flags).toContainEqual(['-map', '0:a:1']);
+    expect(
+      result.warnings.some(
+        (warning) => warning.code === 'audio_tracks_dropped' && warning.message.includes('2 of 2'),
+      ),
+    ).toBe(true);
+  });
+
+  test('source channels omit -ac; an out-of-range track is rejected', () => {
+    const plain = compile(params({ audio: { channels: 'source' } }), {});
+    expect(plain.ok).toBe(true);
+    if (plain.ok) {
+      expect(pairs(plain.argv).some(([flag]) => flag === '-ac')).toBe(false);
+    }
+
+    const missing = compile(params({ audio: { track: 3 } }), {});
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) {
+      expect(missing.error.code).toBe('parameter_invalid');
+      expect(missing.error.details).toMatchObject({
+        fields: [{ field: 'audio.track', reason: 'out_of_range' }],
+      });
+    }
   });
 });

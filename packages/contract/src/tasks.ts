@@ -101,6 +101,8 @@ export const taskSummarySchema = z
     group_id: z.string().nullable(),
     source_name: z.string().nullable(),
     output_name: z.string().nullable(),
+    /** Server-derived phrase (docs/spec.md §3.11), e.g. `H.264 · CRF 23`. */
+    params_label: z.string().nullable(),
     progress: z.number().nullable(),
     phase: taskPhaseSchema.nullable(),
     speed: z.number().nullable(),

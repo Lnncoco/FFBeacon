@@ -419,6 +419,7 @@ export function TaskDialog({
           <p className="mt-0.5 truncate font-mono text-meta text-muted-foreground">
             {taskId}
             {summary === null ? '' : ` · ${summary.kind === 'trial' ? '试编码' : '交付渲染'}`}
+            {summary?.params_label ? ` · ${summary.params_label}` : ''}
           </p>
         </div>
         {cancellable || isDoneTrial ? (
@@ -578,15 +579,31 @@ export function TaskDialog({
                   <Field label="创建者" value={detail.summary.created_by} />
                   <Field label="创建时间" value={formatTime(detail.summary.created_at)} />
                   <Field label="结束时间" value={formatTime(detail.summary.finished_at)} />
-                  {detail.build.created ? (
-                    <Field
-                      label="编译构建"
-                      value={formatBuild(detail.build.created)}
-                      tone="muted"
-                    />
-                  ) : null}
-                  {detail.build.runner ? (
-                    <Field label="执行构建" value={formatBuild(detail.build.runner)} tone="muted" />
+                  {detail.build.created || detail.build.runner ? (
+                    <div className="border-b py-2 last:border-0">
+                      <details className="group">
+                        <summary className="cursor-pointer list-none text-meta text-muted-foreground select-none hover:text-foreground">
+                          <span className="group-open:hidden">构建信息（编译 / 执行）</span>
+                          <span className="hidden group-open:inline">收起构建信息</span>
+                        </summary>
+                        <div className="mt-1">
+                          {detail.build.created ? (
+                            <Field
+                              label="编译构建"
+                              value={formatBuild(detail.build.created)}
+                              tone="muted"
+                            />
+                          ) : null}
+                          {detail.build.runner ? (
+                            <Field
+                              label="执行构建"
+                              value={formatBuild(detail.build.runner)}
+                              tone="muted"
+                            />
+                          ) : null}
+                        </div>
+                      </details>
+                    </div>
                   ) : null}
                   {detail.review.confirmed_at ? (
                     <Field label="确认时间" value={formatTime(detail.review.confirmed_at)} />
@@ -704,18 +721,18 @@ export function TaskDialog({
                 <Panel title="画质指标">
                   {metrics === null ? (
                     <p className="text-meta leading-relaxed text-muted-foreground">
-                      这个任务完成时没有记录画质指标；请结合产物体积和画面判断。
+                      创建时未开启画质指标；这里只有体积与码率可参考，画面质量请直接对照产物。
                     </p>
                   ) : (
                     <>
                       <dl>
                         <Field
                           label="SSIM"
-                          value={metrics.ssim === null ? '不可比' : metrics.ssim.toFixed(4)}
+                          value={metrics.ssim === null ? '未测到' : metrics.ssim.toFixed(4)}
                         />
                         <Field
                           label="PSNR"
-                          value={metrics.psnr === null ? '不可比' : `${metrics.psnr.toFixed(2)} dB`}
+                          value={metrics.psnr === null ? '未测到' : `${metrics.psnr.toFixed(2)} dB`}
                         />
                         {metrics.bitrate_kbps === null ? null : (
                           <Field
@@ -875,38 +892,48 @@ export function TaskDialog({
                     </Button>
                   }
                 >
-                  <dl>
-                    <Field label="编码器" value={detail.compiled.encoder ?? '—'} />
-                    <Field
-                      label="质量参数"
-                      value={
-                        detail.compiled.quality_option === null
-                          ? '—'
-                          : `${detail.compiled.quality_option} ${detail.compiled.quality_value}`
-                      }
-                    />
-                    <Field
-                      label="速度参数"
-                      value={
-                        detail.compiled.speed_option === null
-                          ? '—'
-                          : `${detail.compiled.speed_option} ${detail.compiled.speed_value}`
-                      }
-                    />
-                    <Field
-                      label="滤镜"
-                      value={
-                        detail.compiled.filters.length === 0
-                          ? '无'
-                          : detail.compiled.filters.join(' ')
-                      }
-                    />
-                    <Field
-                      label="编译器版本"
-                      value={String(detail.compiled.compiler_version ?? '—')}
-                      tone="muted"
-                    />
-                  </dl>
+                  <div className="border-b py-2 last:border-0">
+                    <details className="group">
+                      <summary className="cursor-pointer list-none text-meta text-muted-foreground select-none hover:text-foreground">
+                        <span className="group-open:hidden">
+                          展开编译细节（编码器 · 参数 · 滤镜 · 版本）
+                        </span>
+                        <span className="hidden group-open:inline">收起编译细节</span>
+                      </summary>
+                      <dl className="mt-1">
+                        <Field label="编码器" value={detail.compiled.encoder ?? '—'} />
+                        <Field
+                          label="质量参数"
+                          value={
+                            detail.compiled.quality_option === null
+                              ? '—'
+                              : `${detail.compiled.quality_option} ${detail.compiled.quality_value}`
+                          }
+                        />
+                        <Field
+                          label="速度参数"
+                          value={
+                            detail.compiled.speed_option === null
+                              ? '—'
+                              : `${detail.compiled.speed_option} ${detail.compiled.speed_value}`
+                          }
+                        />
+                        <Field
+                          label="滤镜"
+                          value={
+                            detail.compiled.filters.length === 0
+                              ? '无'
+                              : detail.compiled.filters.join(' ')
+                          }
+                        />
+                        <Field
+                          label="编译器版本"
+                          value={String(detail.compiled.compiler_version ?? '—')}
+                          tone="muted"
+                        />
+                      </dl>
+                    </details>
+                  </div>
                   <pre className="terminal mt-3 max-h-44 overflow-auto rounded-lg px-3 py-2.5 break-all whitespace-pre-wrap">
                     {detail.argv.join(' ')}
                   </pre>
@@ -1098,12 +1125,16 @@ function metricsNote(metrics: NonNullable<TaskDetail['metrics']>): string | null
       return '指标测量超时，未得到 SSIM/PSNR；请结合体积和画面判断。';
     case 'measure_spawn_failed':
       return '指标测量未能启动，未得到 SSIM/PSNR；请结合体积和画面判断。';
+    case 'measure_failed':
+      return '指标测量进程失败，未得到 SSIM/PSNR；请结合体积和画面判断。';
     case 'no_metrics':
       return '测量命令没有输出可解析的指标；请结合体积和画面判断。';
     case 'source_missing':
       return '源文件已不可用，无法生成参考画面；请结合体积和画面判断。';
     default:
-      return '参考画面与产物的几何或像素格式不一致，未得到 SSIM/PSNR；请结合体积和画面判断。';
+      // An absent reason means the row predates reason recording; do not
+      // invent a cause such as a geometry mismatch.
+      return '指标未生成，未记录具体原因；请结合体积和画面判断。';
   }
 }
 

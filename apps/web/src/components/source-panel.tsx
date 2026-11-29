@@ -7,8 +7,9 @@ import {
 } from '@ffbeacon/contract';
 import { FolderOpen, Loader2Icon, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Alert, AlertAction, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -40,6 +41,11 @@ import { BeaconMark, Dot, Panel, Pill } from './layout';
 interface SourcePanelProps {
   media: MediaState;
   onProbe: (path: string, refresh: boolean) => void;
+  /** Batch only: per-file include/exclude for the current job. */
+  onSelect: (path: string, selected: boolean) => void;
+  onSelectAll: (selected: boolean) => void;
+  /** Opens settings where the FFmpeg capability check lives. */
+  onOpenSettings?: () => void;
 }
 
 /**
@@ -47,7 +53,13 @@ interface SourcePanelProps {
  * path), probe it, then show the facts the compiler will use. A folder is
  * listed and every video inside it is probed as one batch.
  */
-export function SourcePanel({ media, onProbe }: SourcePanelProps) {
+export function SourcePanel({
+  media,
+  onProbe,
+  onSelect,
+  onSelectAll,
+  onOpenSettings,
+}: SourcePanelProps) {
   const [path, setPath] = useState('');
   const [pickerOpen, setPickerOpen] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -159,7 +171,7 @@ export function SourcePanel({ media, onProbe }: SourcePanelProps) {
     >
       <Panel
         id="source"
-        title="源文件"
+        title="① 选择源文件"
         description="视频文件、文件夹或 UNC 共享路径"
         actions={<SourceStatus media={media} />}
         bodyClassName="flex flex-col gap-3"
@@ -262,6 +274,18 @@ export function SourcePanel({ media, onProbe }: SourcePanelProps) {
           <Alert variant="destructive">
             <AlertTitle className="break-all">{media.error.message}</AlertTitle>
             <AlertDescription className="break-all">{media.error.hint}</AlertDescription>
+            {onOpenSettings ? (
+              <AlertAction>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  title="在设置中检测本机 FFmpeg 能力"
+                  onClick={onOpenSettings}
+                >
+                  检测 FFmpeg
+                </Button>
+              </AlertAction>
+            ) : null}
           </Alert>
         ) : null}
 
@@ -269,7 +293,7 @@ export function SourcePanel({ media, onProbe }: SourcePanelProps) {
           {media.status === 'ready' ? (
             <MediaFactsView media={media.data} />
           ) : media.status === 'batch' ? (
-            <BatchMediaView media={media} />
+            <BatchMediaView media={media} onSelect={onSelect} onSelectAll={onSelectAll} />
           ) : media.status === 'error' ? (
             <EmptyNote
               tone="danger"
@@ -404,7 +428,15 @@ function MediaFactsView({ media }: { media: ProbeData }) {
   );
 }
 
-function BatchMediaView({ media }: { media: Extract<MediaState, { status: 'batch' }> }) {
+function BatchMediaView({
+  media,
+  onSelect,
+  onSelectAll,
+}: {
+  media: Extract<MediaState, { status: 'batch' }>;
+  onSelect: (path: string, selected: boolean) => void;
+  onSelectAll: (selected: boolean) => void;
+}) {
   if (media.items.length === 0) {
     return (
       <EmptyNote
@@ -415,6 +447,9 @@ function BatchMediaView({ media }: { media: Extract<MediaState, { status: 'batch
   }
 
   const progress = mediaProgress(media);
+  const selectable = media.items.filter((item) => item.probe.status === 'ready');
+  const selectedCount = selectable.filter((item) => item.selected).length;
+  const allSelected = selectable.length > 0 && selectedCount === selectable.length;
   let totalBytes = 0;
   let bytesCount = 0;
   let totalDuration = 0;
@@ -438,6 +473,8 @@ function BatchMediaView({ media }: { media: Extract<MediaState, { status: 'batch
         <p className="text-meta text-muted-foreground">
           {progress.total} 个视频
           <span className="mx-1.5 text-border">/</span>
+          已选 <b className="font-mono text-foreground">{selectedCount}</b>
+          <span className="mx-1.5 text-border">/</span>
           时长{' '}
           {durationCount === 0
             ? '—'
@@ -445,14 +482,26 @@ function BatchMediaView({ media }: { media: Extract<MediaState, { status: 'batch
           <span className="mx-1.5 text-border">/</span>
           {bytesCount === 0 ? '—' : `${bytesPartial ? '≥ ' : ''}${formatBytes(totalBytes)}`}
         </p>
-        {progress.pending > 0 ? (
-          <span className="flex items-center gap-1.5 text-meta text-muted-foreground">
-            <span className="size-[6px] animate-pulse rounded-full bg-brand" aria-hidden="true" />
-            探测中 {progress.ready + progress.failed}/{progress.total}
-          </span>
-        ) : progress.failed > 0 ? (
-          <span className="text-meta text-destructive">{progress.failed} 个探测失败</span>
-        ) : null}
+        <div className="flex items-center gap-2">
+          {selectable.length > 0 ? (
+            <Button
+              variant="ghost"
+              size="xs"
+              disabled={progress.pending > 0}
+              onClick={() => onSelectAll(!allSelected)}
+            >
+              {allSelected ? '全不选' : '全选'}
+            </Button>
+          ) : null}
+          {progress.pending > 0 ? (
+            <span className="flex items-center gap-1.5 text-meta text-muted-foreground">
+              <span className="size-[6px] animate-pulse rounded-full bg-brand" aria-hidden="true" />
+              探测中 {progress.ready + progress.failed}/{progress.total}
+            </span>
+          ) : progress.failed > 0 ? (
+            <span className="text-meta text-destructive">{progress.failed} 个探测失败</span>
+          ) : null}
+        </div>
       </div>
       {media.truncated ? (
         <p className="text-meta text-muted-foreground">目录项过多，只探测已列出的文件</p>
@@ -465,7 +514,15 @@ function BatchMediaView({ media }: { media: Extract<MediaState, { status: 'batch
         >
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow className="hover:bg-transparent">
-              <TableHead className="pl-3">文件</TableHead>
+              <TableHead className="w-10 pl-3">
+                <Checkbox
+                  checked={allSelected}
+                  disabled={selectable.length === 0}
+                  onCheckedChange={(checked) => onSelectAll(checked === true)}
+                  aria-label="全选已探测文件"
+                />
+              </TableHead>
+              <TableHead>文件</TableHead>
               <TableHead className="w-[76px]">时长</TableHead>
               <TableHead className="w-[104px]">画面</TableHead>
               <TableHead className="w-[88px]">编码</TableHead>
@@ -475,7 +532,7 @@ function BatchMediaView({ media }: { media: Extract<MediaState, { status: 'batch
           </TableHeader>
           <TableBody>
             {media.items.map((item) => (
-              <MediaRow key={item.path} item={item} />
+              <MediaRow key={item.path} item={item} onSelect={onSelect} />
             ))}
           </TableBody>
         </Table>
@@ -484,7 +541,13 @@ function BatchMediaView({ media }: { media: Extract<MediaState, { status: 'batch
   );
 }
 
-function MediaRow({ item }: { item: MediaItem }) {
+function MediaRow({
+  item,
+  onSelect,
+}: {
+  item: MediaItem;
+  onSelect: (path: string, selected: boolean) => void;
+}) {
   const probe = item.probe;
   const facts = probe.status === 'ready' ? probe.data.facts : null;
   const resolution =
@@ -494,9 +557,19 @@ function MediaRow({ item }: { item: MediaItem }) {
 
   return (
     <TableRow
-      className={probe.status === 'error' ? 'bg-destructive/5 hover:bg-destructive/10' : ''}
+      className={`${probe.status === 'error' ? 'bg-destructive/5 hover:bg-destructive/10' : ''} ${
+        item.selected ? '' : 'opacity-60'
+      }`}
     >
-      <TableCell className="max-w-0 py-2 pl-3">
+      <TableCell className="py-2 pl-3">
+        <Checkbox
+          checked={item.selected}
+          disabled={probe.status !== 'ready'}
+          onCheckedChange={(checked) => onSelect(item.path, checked === true)}
+          aria-label={`选择 ${item.name}`}
+        />
+      </TableCell>
+      <TableCell className="max-w-0 py-2">
         <p className="truncate text-body-sm" title={item.path}>
           {item.name}
         </p>

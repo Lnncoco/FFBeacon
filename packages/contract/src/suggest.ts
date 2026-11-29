@@ -7,10 +7,23 @@ import { expandedParamsSchema } from './params';
  * rides along in `compile_meta` so `trial --auto` dedupe only reuses rows
  * built by the same estimator revision.
  */
-export const SUGGEST_VERSION = 1;
+export const SUGGEST_VERSION = 2;
 
 export const suggestTierNameSchema = z.enum(['quality', 'balanced', 'small']);
 export type SuggestTierName = z.infer<typeof suggestTierNameSchema>;
+
+/**
+ * Controlled reason vocabulary (docs/spec.md §5.2): the UI maps these to
+ * Chinese, while `reason` keeps the English sentence for AI and debugging.
+ * Adding or changing a code requires a `SUGGEST_VERSION` bump.
+ */
+export const suggestReasonCodeSchema = z.enum([
+  'crf_quality',
+  'balanced_default',
+  'size_tradeoff',
+  'target_size',
+]);
+export type SuggestReasonCode = z.infer<typeof suggestReasonCodeSchema>;
 
 export const suggestTierSchema = z.strictObject({
   tier: suggestTierNameSchema,
@@ -20,6 +33,7 @@ export const suggestTierSchema = z.strictObject({
   estimated_output_mb: z.number().nullable(),
   /** Estimated encode seconds; null when no speed model applies. */
   estimated_seconds: z.number().nullable(),
+  reason_code: suggestReasonCodeSchema,
   reason: z.string().min(1),
 });
 export type SuggestTier = z.infer<typeof suggestTierSchema>;

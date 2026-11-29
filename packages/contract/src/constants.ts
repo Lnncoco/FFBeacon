@@ -7,8 +7,8 @@
  * `DB_SCHEMA_VERSION` tracks the local SQLite schema.
  */
 export const ENVELOPE_SCHEMA_VERSION = 1 as const;
-/** v2: `video.tonemap` and `target_size_mb` (docs/spec.md §4.2, §4.5). */
-export const PARAMS_CONTRACT = 2 as const;
+/** v2: `video.tonemap` and `target_size_mb`; v3: `video.mode`; v4: audio channels/sample_rate/track. */
+export const PARAMS_CONTRACT = 4 as const;
 /**
  * Local SQLite schema. v2 added media/tasks, v3 the presets table, v4 run
  * identity, v5 pinned / output_media_id / derived_params_hash and media.kind
@@ -41,11 +41,15 @@ export const API_TASK_FILE_PATH = '/api/tasks/:id/file';
 export const API_TASK_THUMBNAIL_PATH = '/api/tasks/:id/thumbnail';
 export const API_EVENTS_PATH = '/api/events';
 export const API_TMP_CLEANUP_PATH = '/api/tmp/cleanup';
+export const API_TMP_PATH = '/api/tmp';
 export const API_PRESETS_PATH = '/api/presets';
 export const API_PRESET_PATH = '/api/presets/:id';
 export const API_RAW_PATH = '/api/raw';
 export const API_TASK_VERIFY_PATH = '/api/tasks/:id/verify';
 export const API_SETTINGS_PATH = '/api/settings';
+export const API_FFMPEG_INSTALL_PATH = '/api/ffmpeg/install';
+/** Streamable HTTP MCP endpoint (docs/plan.md M5). */
+export const API_MCP_PATH = '/mcp';
 
 /** `status` default page size (interface.md §4.4). */
 export const DEFAULT_TASK_LIMIT = 200;

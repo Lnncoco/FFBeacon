@@ -6,6 +6,8 @@ export interface MediaItem {
   path: string;
   name: string;
   size: number | null;
+  /** Batch only: whether this file joins the current job. */
+  selected: boolean;
   probe:
     | { status: 'probing' }
     | { status: 'ready'; data: ProbeData }
@@ -56,7 +58,7 @@ export function isProbing(media: MediaState): boolean {
 
 // ffprobe is cheap; the fingerprint reads four 1 MiB samples. Four in flight
 // keeps a folder of clips moving without flooding a network share.
-const PROBE_CONCURRENCY = 4;
+const PROBE_CONCURRENCY = 6;
 
 /**
  * One path can be a file or a folder. `/api/fs` only lists directories and
@@ -66,6 +68,8 @@ const PROBE_CONCURRENCY = 4;
 export function useMediaProbe(): {
   media: MediaState;
   probe: (path: string, refresh: boolean) => void;
+  setSelected: (path: string, selected: boolean) => void;
+  setAllSelected: (selected: boolean) => void;
 } {
   const [media, setMedia] = useState<MediaState>({ status: 'empty' });
   const generation = useRef(0);
@@ -129,6 +133,7 @@ export function useMediaProbe(): {
             path: entry.path,
             name: entry.name,
             size: entry.size,
+            selected: true,
             probe: { status: 'probing' },
           }),
         );
@@ -144,7 +149,31 @@ export function useMediaProbe(): {
     })();
   }, []);
 
-  return { media, probe };
+  const setSelected = useCallback((path: string, selected: boolean): void => {
+    setMedia((previous) =>
+      previous.status === 'batch'
+        ? {
+            ...previous,
+            items: previous.items.map((item) =>
+              item.path === path ? { ...item, selected } : item,
+            ),
+          }
+        : previous,
+    );
+  }, []);
+
+  const setAllSelected = useCallback((selected: boolean): void => {
+    setMedia((previous) =>
+      previous.status === 'batch'
+        ? {
+            ...previous,
+            items: previous.items.map((item) => ({ ...item, selected })),
+          }
+        : previous,
+    );
+  }, []);
+
+  return { media, probe, setSelected, setAllSelected };
 }
 
 async function runPool<T>(

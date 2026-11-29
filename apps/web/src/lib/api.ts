@@ -1,4 +1,6 @@
 import {
+  API_DOCTOR_PATH,
+  API_FFMPEG_INSTALL_PATH,
   API_FS_PATH,
   API_INFO_PATH,
   API_MEDIA_FILE_PATH,
@@ -17,13 +19,18 @@ import {
   API_TASK_VERIFY_PATH,
   API_TASKS_PATH,
   API_TMP_CLEANUP_PATH,
+  API_TMP_PATH,
   API_TRIAL_PATH,
   API_TRIAL_PREVIEW_PATH,
   type CancelData,
   type ConfirmRequest,
   cancelDataSchema,
   DEFAULT_TASK_LIMIT,
+  type DoctorData,
+  doctorDataSchema,
+  type FfmpegInstallState,
   type FsData,
+  ffmpegInstallStateSchema,
   fsDataSchema,
   genericEnvelopeSchema,
   type PresetCreate,
@@ -56,6 +63,7 @@ import {
   type TaskLogData,
   type TmpCleanupData,
   type TmpCleanupMode,
+  type TmpUsageData,
   type TrialPreviewData,
   type TrialRequestInput,
   type TrialResponse,
@@ -63,6 +71,7 @@ import {
   taskListDataSchema,
   taskLogDataSchema,
   tmpCleanupDataSchema,
+  tmpUsageDataSchema,
   trialPreviewDataSchema,
   trialResponseSchema,
   type VerifyData,
@@ -217,6 +226,27 @@ export async function fetchSettings(): Promise<SettingsView> {
   return (await request(API_SETTINGS_PATH, settingsViewSchema)).data;
 }
 
+/** Capability snapshot; `refresh` re-probes instead of trusting the cache. */
+export async function fetchDoctor(refresh: boolean): Promise<DoctorData> {
+  const path = refresh ? `${API_DOCTOR_PATH}?refresh=1` : API_DOCTOR_PATH;
+  return (await request(path, doctorDataSchema)).data;
+}
+
+/** Single-process install state; the settings card polls this at 500ms. */
+export async function fetchFfmpegInstall(): Promise<FfmpegInstallState> {
+  return (await request(API_FFMPEG_INSTALL_PATH, ffmpegInstallStateSchema)).data;
+}
+
+/** Cookie-only: one-click fetch is a human action (docs/spec.md §5.8). */
+export async function startFfmpegInstall(): Promise<FfmpegInstallState> {
+  return (
+    await request(API_FFMPEG_INSTALL_PATH, ffmpegInstallStateSchema, {
+      method: 'POST',
+      body: {},
+    })
+  ).data;
+}
+
 /** Cookie-only; answers `restart_required` when the ffmpeg paths changed. */
 export async function updateSettings(patch: SettingsPatch): Promise<SettingsUpdateData> {
   return (
@@ -325,6 +355,11 @@ export async function previewTrial(requestBody: TrialRequestInput): Promise<Tria
   ).data;
 }
 
+export async function fetchTmpUsage(): Promise<TmpUsageData> {
+  return (await request(API_TMP_PATH, tmpUsageDataSchema)).data;
+}
+
+/** What the manual sweep removed; also refreshes the current footprint. */
 export async function cleanupTmp(mode: TmpCleanupMode): Promise<TmpCleanupData> {
   return (
     await request(API_TMP_CLEANUP_PATH, tmpCleanupDataSchema, {

@@ -4,7 +4,8 @@ export type Route =
   | { name: 'queue' }
   | { name: 'new' }
   | { name: 'task'; taskId: string }
-  | { name: 'compare'; taskId: string };
+  | { name: 'compare'; taskId: string }
+  | { name: 'guide'; section: string | null };
 
 /**
  * History-API routes keep the queue, the create form and a task's
@@ -37,6 +38,13 @@ export function parse(pathname: string): Route {
   if (parts.length === 1 && parts[0] === 'new') {
     return { name: 'new' };
   }
+  if (parts.length === 1 && parts[0] === 'guide') {
+    return { name: 'guide', section: null };
+  }
+  if (parts.length === 2 && parts[0] === 'guide') {
+    const section = decodeId(parts[1]);
+    return section === null ? { name: 'guide', section: null } : { name: 'guide', section };
+  }
   return { name: 'queue' };
 }
 
@@ -48,6 +56,8 @@ export function routeHref(route: Route): string {
       return `/task/${encodeURIComponent(route.taskId)}`;
     case 'compare':
       return `/task/${encodeURIComponent(route.taskId)}/compare`;
+    case 'guide':
+      return route.section === null ? '/guide' : `/guide/${encodeURIComponent(route.section)}`;
     default:
       return '/';
   }

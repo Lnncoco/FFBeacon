@@ -17,6 +17,10 @@ import { PARAMS_CONTRACT } from './constants';
 export const videoCodecSchema = z.enum(['h264', 'hevc', 'av1', 'vp9']);
 export type VideoCodec = z.infer<typeof videoCodecSchema>;
 
+/** `copy` remuxes the source video stream untouched (docs/spec.md §4.2). */
+export const videoModeSchema = z.enum(['encode', 'copy']);
+export type VideoMode = z.infer<typeof videoModeSchema>;
+
 export const videoHwaccelSchema = z.enum(['none', 'nvenc', 'qsv', 'amf', 'videotoolbox']);
 export type VideoHwaccel = z.infer<typeof videoHwaccelSchema>;
 
@@ -35,6 +39,10 @@ export type VideoTonemap = z.infer<typeof videoTonemapSchema>;
 
 export const audioModeSchema = z.enum(['encode', 'copy', 'none']);
 export type AudioMode = z.infer<typeof audioModeSchema>;
+
+/** Channel layout for re-encoding; `source` keeps the source layout. */
+export const audioChannelsSchema = z.enum(['source', 'mono', 'stereo']);
+export type AudioChannels = z.infer<typeof audioChannelsSchema>;
 
 export const audioCodecSchema = z.enum(['aac', 'opus']);
 export type AudioCodec = z.infer<typeof audioCodecSchema>;
@@ -141,6 +149,7 @@ export const videoAdvancedSchema = z.strictObject({
 export type VideoAdvanced = z.infer<typeof videoAdvancedSchema>;
 
 export const videoParamsInputSchema = z.strictObject({
+  mode: videoModeSchema.optional(),
   codec: videoCodecSchema.optional(),
   hwaccel: videoHwaccelSchema.optional(),
   quality: z.number().int().min(0).max(63).nullable().optional(),
@@ -158,6 +167,12 @@ export const audioParamsInputSchema = z.strictObject({
   mode: audioModeSchema.optional(),
   codec: audioCodecSchema.nullable().optional(),
   bitrate: z.number().int().min(1000).max(1_000_000).nullable().optional(),
+  /** Re-encode only: `source` keeps the layout, mono/stereo force it. */
+  channels: audioChannelsSchema.optional(),
+  /** Re-encode only; null follows the source sample rate. */
+  sample_rate: z.number().int().min(8000).max(192_000).nullable().optional(),
+  /** 0-based index among audio streams; null keeps the first track. */
+  track: z.number().int().min(0).max(63).nullable().optional(),
 });
 export type AudioParamsInput = z.infer<typeof audioParamsInputSchema>;
 
@@ -180,6 +195,7 @@ export const paramsInputSchema = z.strictObject({
 export type ParamsInput = z.infer<typeof paramsInputSchema>;
 
 export const expandedVideoParamsSchema = z.strictObject({
+  mode: videoModeSchema,
   codec: videoCodecSchema,
   hwaccel: videoHwaccelSchema,
   quality: z.number().int().nullable(),
@@ -197,6 +213,9 @@ export const expandedAudioParamsSchema = z.strictObject({
   mode: audioModeSchema,
   codec: audioCodecSchema.nullable(),
   bitrate: z.number().int().nullable(),
+  channels: audioChannelsSchema,
+  sample_rate: z.number().int().nullable(),
+  track: z.number().int().nullable(),
 });
 export type ExpandedAudioParams = z.infer<typeof expandedAudioParamsSchema>;
 
@@ -241,6 +260,7 @@ export function paramsInputIssues(value: unknown): ParamsFieldIssue[] {
 
 export const DEFAULT_PARAMS: ExpandedParams = {
   video: {
+    mode: 'encode',
     codec: 'h264',
     hwaccel: 'none',
     quality: QUALITY_DEFAULT.h264,
@@ -252,7 +272,14 @@ export const DEFAULT_PARAMS: ExpandedParams = {
     tonemap: 'auto',
     advanced: {},
   },
-  audio: { mode: 'encode', codec: 'aac', bitrate: 128000 },
+  audio: {
+    mode: 'encode',
+    codec: 'aac',
+    bitrate: 128000,
+    channels: 'stereo',
+    sample_rate: null,
+    track: null,
+  },
   container: 'mp4',
   faststart: true,
   subtitles: 'none',
@@ -278,6 +305,8 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
   const trim = value.trim ?? {};
 
   const codec: VideoCodec = video.codec ?? DEFAULT_PARAMS.video.codec;
+  const videoMode: VideoMode = video.mode ?? 'encode';
+  const copyMode = videoMode === 'copy';
   const bitrate = video.bitrate ?? null;
   const targetSize = value.target_size_mb ?? null;
   // docs/spec.md §4.2: at most one of quality / bitrate / target_size_mb is
@@ -286,7 +315,35 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
   const qualityRequested = video.quality !== undefined && video.quality !== null;
   const explicitQuality: number | null = video.quality ?? null;
   let quality: number | null;
-  if (targetSize !== null) {
+  if (copyMode) {
+    // Copy keeps the source stream as-is: rate control, geometry and filters
+    // do not apply and would otherwise imply a re-encode.
+    quality = null;
+    if (qualityRequested) {
+      fields.push({ field: 'video.quality', reason: 'not_applicable_when_copy' });
+    }
+    if (bitrate !== null) {
+      fields.push({ field: 'video.bitrate', reason: 'not_applicable_when_copy' });
+    }
+    if (targetSize !== null) {
+      fields.push({ field: 'target_size_mb', reason: 'not_applicable_when_copy' });
+    }
+    if ((video.resolution ?? 'source') !== 'source') {
+      fields.push({ field: 'video.resolution', reason: 'not_applicable_when_copy' });
+    }
+    if (video.fps !== undefined && video.fps !== null) {
+      fields.push({ field: 'video.fps', reason: 'not_applicable_when_copy' });
+    }
+    if (video.advanced !== undefined && Object.keys(video.advanced).length > 0) {
+      fields.push({ field: 'video.advanced', reason: 'not_applicable_when_copy' });
+    }
+    if (video.tonemap !== undefined && video.tonemap !== 'auto' && video.tonemap !== 'none') {
+      fields.push({ field: 'video.tonemap', reason: 'not_applicable_when_copy' });
+    }
+    if (video.pixel_format === 'yuv420p10le') {
+      fields.push({ field: 'video.pixel_format', reason: 'not_applicable_when_copy' });
+    }
+  } else if (targetSize !== null) {
     quality = null;
     if (qualityRequested) {
       fields.push({ field: 'video.quality', reason: 'exclusive_with_target_size' });
@@ -304,31 +361,38 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
     // quality; omission of quality is what selects the codec default.
     quality = bitrate === null ? QUALITY_DEFAULT[codec] : null;
   }
-  if (quality !== null && quality > QUALITY_MAX[codec]) {
+  if (!copyMode && quality !== null && quality > QUALITY_MAX[codec]) {
     fields.push({ field: 'video.quality', reason: `above_${QUALITY_MAX[codec]}_for_${codec}` });
   }
 
   const pixelFormat = video.pixel_format ?? DEFAULT_PARAMS.video.pixel_format;
-  if (pixelFormat === 'yuv420p10le' && codec === 'h264') {
+  if (!copyMode && pixelFormat === 'yuv420p10le' && codec === 'h264') {
     // libx264 10-bit depends on the build; encoder-matrix.md does not promise it.
     fields.push({ field: 'video.pixel_format', reason: 'codec_does_not_support_10bit' });
   }
 
   const advanced = video.advanced ?? {};
-  if (advanced.tune !== undefined && codec !== 'h264' && codec !== 'hevc') {
+  if (!copyMode && advanced.tune !== undefined && codec !== 'h264' && codec !== 'hevc') {
     fields.push({ field: 'video.advanced.tune', reason: 'tune_requires_h264_or_hevc' });
   }
-  if (advanced.profile !== undefined && !VIDEO_PROFILE_BY_CODEC[codec].includes(advanced.profile)) {
+  if (
+    !copyMode &&
+    advanced.profile !== undefined &&
+    !VIDEO_PROFILE_BY_CODEC[codec].includes(advanced.profile)
+  ) {
     fields.push({ field: 'video.advanced.profile', reason: `not_supported_by_${codec}` });
     hint ??= `Profile for ${codec}: ${VIDEO_PROFILE_BY_CODEC[codec].slice(0, 6).join(', ')}${VIDEO_PROFILE_BY_CODEC[codec].length > 6 ? ', …' : ''}.`;
   }
 
   const container = value.container ?? DEFAULT_PARAMS.container;
-  if (!CONTAINER_VIDEO_CODECS[container].includes(codec)) {
+  if (!copyMode && !CONTAINER_VIDEO_CODECS[container].includes(codec)) {
     fields.push({ field: 'container', reason: `incompatible_with_${codec}` });
   }
 
   const audioMode = audio.mode ?? DEFAULT_PARAMS.audio.mode;
+  const audioChannels: AudioChannels = audio.channels ?? DEFAULT_PARAMS.audio.channels;
+  const audioSampleRate = audio.sample_rate ?? null;
+  const audioTrack = audio.track ?? null;
   let audioCodec: AudioCodec | null;
   let audioBitrate: number | null;
   if (audioMode === 'encode') {
@@ -345,6 +409,15 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
     if (audioCodec !== null) {
       fields.push({ field: 'audio.codec', reason: 'must_be_null_for_copy_or_none' });
     }
+    if (audio.channels !== undefined) {
+      fields.push({ field: 'audio.channels', reason: 'not_applicable_when_not_encode' });
+    }
+    if (audio.sample_rate !== undefined && audio.sample_rate !== null) {
+      fields.push({ field: 'audio.sample_rate', reason: 'not_applicable_when_not_encode' });
+    }
+    if (audioTrack !== null && audioMode === 'none') {
+      fields.push({ field: 'audio.track', reason: 'not_applicable_when_audio_none' });
+    }
     if (audioBitrate !== null) {
       fields.push({ field: 'audio.bitrate', reason: 'must_be_null_for_copy_or_none' });
     }
@@ -356,10 +429,7 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
     fields.push({ field: 'subtitles', reason: 'copy_requires_mkv' });
   }
 
-  if (targetSize !== null) {
-    // ffmpeg.md §6.1: total kbps = mb * 8192 / s; video kbps subtracts the
-    // audio rate and 1% container overhead. Only checkable with a known
-    // duration; the compiler re-checks authoritatively at compile time.
+  if (!copyMode && targetSize !== null) {
     const durationS =
       typeof context.duration_ms === 'number' && context.duration_ms > 0
         ? context.duration_ms / 1000
@@ -405,18 +475,26 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
     ok: true,
     params: {
       video: {
+        mode: videoMode,
         codec,
         hwaccel: video.hwaccel ?? 'none',
         quality,
         bitrate,
         speed: video.speed ?? DEFAULT_PARAMS.video.speed,
-        resolution: video.resolution ?? DEFAULT_PARAMS.video.resolution,
-        fps: video.fps ?? null,
+        resolution: copyMode ? 'source' : (video.resolution ?? DEFAULT_PARAMS.video.resolution),
+        fps: copyMode ? null : (video.fps ?? null),
         pixel_format: pixelFormat,
         tonemap: video.tonemap ?? DEFAULT_PARAMS.video.tonemap,
         advanced,
       },
-      audio: { mode: audioMode, codec: audioCodec, bitrate: audioBitrate },
+      audio: {
+        mode: audioMode,
+        codec: audioCodec,
+        bitrate: audioBitrate,
+        channels: audioChannels,
+        sample_rate: audioSampleRate,
+        track: audioTrack,
+      },
       container,
       faststart: value.faststart ?? DEFAULT_PARAMS.faststart,
       subtitles,
@@ -496,4 +574,66 @@ export function canonicalStringify(value: unknown): string {
 /** The exact byte string `params_hash` is computed over. */
 export function canonicalParamsJson(params: ExpandedParams): string {
   return canonicalStringify({ ...params, params_contract: PARAMS_CONTRACT });
+}
+
+const CODEC_LABEL: Record<VideoCodec, string> = {
+  h264: 'H.264',
+  hevc: 'H.265',
+  av1: 'AV1',
+  vp9: 'VP9',
+};
+
+function trimNumber(value: number): string {
+  return String(Number(value.toFixed(2)));
+}
+
+/**
+ * The one human/AI-facing phrase for a task's compression settings
+ * (docs/spec.md §3.11): `H.264 · CRF 23`, `H.265 · 目标 500MB`,
+ * `H.264 · 码率 8M`. Derived from stored params at read time so legacy rows and
+ * hand-written JSON produce the same phrase as freshly expanded ones.
+ */
+export function paramsLabel(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    return null;
+  }
+  const record = input as Record<string, unknown>;
+  const video =
+    typeof record.video === 'object' && record.video !== null && !Array.isArray(record.video)
+      ? (record.video as Record<string, unknown>)
+      : {};
+  const codec =
+    typeof video.codec === 'string' && Object.hasOwn(CODEC_LABEL, video.codec)
+      ? CODEC_LABEL[video.codec as VideoCodec]
+      : null;
+  const targetSize =
+    typeof record.target_size_mb === 'number' && Number.isFinite(record.target_size_mb)
+      ? record.target_size_mb
+      : null;
+  const quality =
+    typeof video.quality === 'number' && Number.isFinite(video.quality) ? video.quality : null;
+  const bitrate =
+    typeof video.bitrate === 'number' && Number.isFinite(video.bitrate) ? video.bitrate : null;
+  const container = typeof record.container === 'string' ? record.container.toUpperCase() : null;
+
+  // A copy row keeps its source stream: naming a target codec would mislead.
+  if (video.mode === 'copy') {
+    return container === null ? '直通复制' : `直通 · ${container}`;
+  }
+
+  let mode: string;
+  if (targetSize !== null) {
+    mode = `目标 ${trimNumber(targetSize)}MB`;
+  } else if (quality !== null) {
+    mode = `CRF ${quality}`;
+  } else if (bitrate !== null) {
+    mode =
+      bitrate < 1_000_000
+        ? `码率 ${trimNumber(bitrate / 1000)}k`
+        : `码率 ${trimNumber(bitrate / 1_000_000)}M`;
+  } else {
+    // No rate-control field: the encoder's default quality applies (§4.2).
+    mode = '默认画质';
+  }
+  return codec === null ? mode : `${codec} · ${mode}`;
 }

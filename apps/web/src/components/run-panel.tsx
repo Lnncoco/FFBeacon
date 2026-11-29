@@ -1,5 +1,5 @@
-import type { PublicInfoData, TaskSummary } from '@ffbeacon/contract';
-import { ArrowRight } from 'lucide-react';
+import type { PublicInfoData, TaskSummary, TmpUsageData } from '@ffbeacon/contract';
+import { ArrowRight, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
@@ -12,15 +12,27 @@ interface RunPanelProps {
   counts: PublicInfoData['counts'] | null;
   status: TaskStream['status'];
   stale: boolean;
+  /** Null while unknown; the line hides instead of inventing a number. */
+  tmpUsage: TmpUsageData | null;
   onOpen: (id: string) => void;
   onNew: () => void;
+  onCleanup: () => void;
 }
 
 /**
  * One panel answers the queue's only question — what happens next — in four
  * states that share a structure, so the layout never jumps between them.
  */
-export function RunPanel({ tasks, counts, status, stale, onOpen, onNew }: RunPanelProps) {
+export function RunPanel({
+  tasks,
+  counts,
+  status,
+  stale,
+  tmpUsage,
+  onOpen,
+  onNew,
+  onCleanup,
+}: RunPanelProps) {
   const running = tasks.find((task) => task.status === 'running') ?? null;
   const drafts = tasks.filter((task) => task.status === 'draft');
   const queued = tasks
@@ -28,6 +40,9 @@ export function RunPanel({ tasks, counts, status, stale, onOpen, onNew }: RunPan
     .sort((left, right) => left.seq - right.seq);
   const done = tasks.filter((task) => task.status === 'done').length;
   const failed = tasks.filter((task) => task.status === 'failed').length;
+  const problems = tasks.filter(
+    (task) => task.status === 'failed' || task.status === 'rejected',
+  ).length;
   const loading = tasks.length === 0 && counts !== null && hasWork(counts);
   const offline = status === 'offline';
   const lastDone = tasks.find((task) => task.status === 'done') ?? null;
@@ -35,6 +50,7 @@ export function RunPanel({ tasks, counts, status, stale, onOpen, onNew }: RunPan
     running: running === null ? 0 : 1,
     queued: queued.length,
     drafts: drafts.length,
+    problems,
   };
 
   const snapshot = !offline && stale ? <Pill tone="warn">核对中</Pill> : null;
@@ -177,11 +193,13 @@ export function RunPanel({ tasks, counts, status, stale, onOpen, onNew }: RunPan
           {content.actions ? <div className="mt-4">{content.actions}</div> : null}
         </div>
         <div className="flex flex-col justify-between gap-3 border-t bg-muted/30 p-4 lg:border-t-0 lg:border-l">
-          <dl className="grid grid-cols-3 gap-2">
+          <dl className="grid grid-cols-2 gap-x-3 gap-y-2">
             <QueueStat label="运行" value={stats.running} tone="live" />
             <QueueStat label="排队" value={stats.queued} />
             <QueueStat label="待确认" value={stats.drafts} tone="attention" />
+            <QueueStat label="异常" value={stats.problems} tone="danger" />
           </dl>
+          {tmpUsage !== null ? <TempMeter usage={tmpUsage} onCleanup={onCleanup} /> : null}
           {lastDone !== null && running === null ? (
             <p
               className="truncate text-2xs text-muted-foreground"
@@ -210,7 +228,7 @@ function QueueStat({
 }: {
   label: string;
   value: number;
-  tone?: 'live' | 'attention';
+  tone?: 'live' | 'attention' | 'danger';
 }) {
   const color =
     value === 0
@@ -219,11 +237,49 @@ function QueueStat({
         ? 'text-brand'
         : tone === 'attention'
           ? 'text-attention'
-          : 'text-foreground';
+          : tone === 'danger'
+            ? 'text-destructive'
+            : 'text-foreground';
   return (
     <div className="min-w-0">
       <dt className="text-2xs text-muted-foreground">{label}</dt>
       <dd className={cn('mt-0.5 font-mono text-title font-medium tabular-nums', color)}>{value}</dd>
+    </div>
+  );
+}
+
+/** Temp footprint next to the queue stats; cleanup lives one click away. */
+function TempMeter({ usage, onCleanup }: { usage: TmpUsageData; onCleanup: () => void }) {
+  const percent =
+    usage.limit_bytes <= 0
+      ? 0
+      : Math.min(100, Math.round((usage.used_bytes / usage.limit_bytes) * 100));
+  const heavy = percent >= 80;
+  return (
+    <div className="rounded-lg border bg-card px-2.5 py-1.5">
+      <div className="flex items-center justify-between gap-2 text-2xs">
+        <span className="text-muted-foreground">临时空间</span>
+        <button
+          type="button"
+          className="inline-flex items-center gap-1 rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          title="清理临时产物；固定产物与草稿引用会保留"
+          onClick={onCleanup}
+        >
+          <Trash2 className="size-3" aria-hidden="true" />
+          清理
+        </button>
+      </div>
+      <div className="mt-1 h-1 overflow-hidden rounded-full bg-muted">
+        <div
+          className={cn('h-full rounded-full', heavy ? 'bg-warning' : 'bg-brand/70')}
+          style={{ width: `${percent}%` }}
+        />
+      </div>
+      <p
+        className={cn('mt-1 font-mono text-2xs', heavy ? 'text-warning' : 'text-muted-foreground')}
+      >
+        {formatBytes(usage.used_bytes)} / {formatBytes(usage.limit_bytes)}
+      </p>
     </div>
   );
 }

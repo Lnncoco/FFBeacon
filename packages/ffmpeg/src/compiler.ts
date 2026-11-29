@@ -23,7 +23,7 @@ import {
   type VideoSpeed,
 } from './capabilities';
 
-export const COMPILER_VERSION = 2;
+export const COMPILER_VERSION = 4;
 
 export interface CompileFacts {
   duration_ms: number | null;
@@ -56,6 +56,7 @@ export type VideoTonemap = 'auto' | 'none' | 'bt2390' | 'hable';
 
 export interface CompileParams {
   video: {
+    mode: 'encode' | 'copy';
     codec: VideoCodec;
     hwaccel: 'none' | 'nvenc' | 'qsv' | 'amf' | 'videotoolbox';
     quality: number | null;
@@ -78,6 +79,9 @@ export interface CompileParams {
     mode: 'encode' | 'copy' | 'none';
     codec: 'aac' | 'opus' | null;
     bitrate: number | null;
+    channels: 'source' | 'mono' | 'stereo';
+    sample_rate: number | null;
+    track: number | null;
   };
   container: Container;
   faststart: boolean;
@@ -193,6 +197,7 @@ export function trimmedDurationMs(
 
 export function compileTrial(input: CompileInput): CompileResult {
   const { facts, params } = input;
+  const videoCopy = params.video.mode === 'copy';
 
   if (facts.video_codec === null || facts.width === null || facts.height === null) {
     return {
@@ -207,8 +212,10 @@ export function compileTrial(input: CompileInput): CompileResult {
   }
 
   const capabilities = input.capabilities ?? null;
-  const candidate = encoderCandidate(params.video.codec, params.video.hwaccel);
-  if (!candidate) {
+  const candidate = videoCopy
+    ? null
+    : (encoderCandidate(params.video.codec, params.video.hwaccel) ?? null);
+  if (!videoCopy && !candidate) {
     const implementsHwaccel =
       params.video.hwaccel !== 'none' &&
       ENCODER_CATALOG.some((row) => row.hwaccel === params.video.hwaccel);
@@ -230,8 +237,8 @@ export function compileTrial(input: CompileInput): CompileResult {
   }
   // Only hardware is gated: a failed software verification must not lock the
   // software path for the cache TTL (design.md "capability" row).
-  const encoderVerified = capabilities?.encoders[candidate.name] === true;
-  if (!encoderVerified && params.video.hwaccel !== 'none') {
+  const encoderVerified = candidate !== null && capabilities?.encoders[candidate.name] === true;
+  if (!videoCopy && candidate !== null && !encoderVerified && params.video.hwaccel !== 'none') {
     return {
       ok: false,
       error: {
@@ -248,14 +255,21 @@ export function compileTrial(input: CompileInput): CompileResult {
     };
   }
 
-  if (!CONTAINER_VIDEO_CODECS[params.container].includes(params.video.codec)) {
+  // Copy is constrained by the *source* stream's codec, not by the (ignored)
+  // encoder selection.
+  const muxCodec = videoCopy ? facts.video_codec : params.video.codec;
+  if (!CONTAINER_VIDEO_CODECS[params.container].includes(muxCodec as VideoCodec)) {
     return {
       ok: false,
       error: {
         code: 'container_incompatible',
-        message: 'The selected video codec cannot be muxed into the selected container.',
-        hint: 'Choose a compatible container or video codec.',
-        details: { container: params.container, video_codec: params.video.codec },
+        message: videoCopy
+          ? 'The source video codec cannot be stream-copied into the selected container.'
+          : 'The selected video codec cannot be muxed into the selected container.',
+        hint: videoCopy
+          ? 'Pick a different container, or switch to re-encoding.'
+          : 'Choose a compatible container or video codec.',
+        details: { container: params.container, video_codec: muxCodec },
       },
     };
   }
@@ -272,7 +286,7 @@ export function compileTrial(input: CompileInput): CompileResult {
     };
   }
 
-  if (params.video.pixel_format === 'yuv420p10le' && params.video.codec === 'h264') {
+  if (!videoCopy && params.video.pixel_format === 'yuv420p10le' && params.video.codec === 'h264') {
     return {
       ok: false,
       error: {
@@ -286,7 +300,20 @@ export function compileTrial(input: CompileInput): CompileResult {
     };
   }
 
-  const firstAudioCodec = facts.audio[0]?.codec ?? null;
+  const audioMode = params.audio.mode;
+  const audioTrack = params.audio.track ?? 0;
+  if (audioMode !== 'none' && facts.audio.length > 0 && audioTrack >= facts.audio.length) {
+    return {
+      ok: false,
+      error: {
+        code: 'parameter_invalid',
+        message: 'The selected audio track does not exist in the source.',
+        hint: `This source has ${facts.audio.length} audio track(s); pick a 0-based index below that.`,
+        details: { fields: [{ field: 'audio.track', reason: 'out_of_range' }] },
+      },
+    };
+  }
+  const firstAudioCodec = facts.audio[audioTrack]?.codec ?? null;
   if (params.audio.mode === 'copy' && firstAudioCodec !== null) {
     if (!CONTAINER_AUDIO_COPY_CODECS[params.container].includes(firstAudioCodec)) {
       return {
@@ -303,111 +330,117 @@ export function compileTrial(input: CompileInput): CompileResult {
 
   const warnings: CompileWarning[] = [];
   const filters: string[] = [];
-
-  // --- HDR / tonemap (ffmpeg.md §4) ---------------------------------------
   const tonemap = params.video.tonemap ?? 'auto';
   let pixelFormat = params.video.pixel_format;
-  if (facts.hdr && tonemap !== 'none') {
-    // The chain normalises the HDR signal to linear light, tone-maps to SDR
-    // and tags the result BT.709. `auto` selects the hable curve.
-    const curve = tonemap === 'bt2390' ? 'bt2390' : 'hable';
-    const chainLast = pixelFormat === 'yuv420p10le' ? 'yuv420p10le' : 'yuv420p';
-    filters.push(
-      'zscale=t=linear:npl=100',
-      'format=gbrpf32le',
-      'zscale=p=bt709',
-      `tonemap=tonemap=${curve}:desat=0`,
-      'zscale=t=bt709:m=bt709:r=tv',
-      `format=${chainLast}`,
-    );
-    warnings.push({
-      code: 'hdr_tonemapped',
-      message: 'HDR source tone-mapped to SDR (BT.709).',
-    });
-  } else if (facts.hdr && tonemap === 'none') {
-    // docs/spec.md §4.3: `none` keeps the HDR signal, which needs a 10-bit
-    // capable encoder; H.264 in this build is 8-bit only and cannot carry it.
-    if (params.video.codec === 'h264') {
-      return {
-        ok: false,
-        error: {
-          code: 'hdr_unsupported',
-          message: 'The H.264 encoder cannot carry HDR metadata without tone mapping.',
-          hint: 'Use hevc/av1/vp9 for tonemap "none", or keep tonemap "auto" to convert to SDR.',
-          details: {
-            transfer: facts.color.transfer,
-            primaries: facts.color.primaries,
-            matrix: facts.color.matrix,
+
+  // Stream copy keeps the source frames untouched: no tone mapping, scaling,
+  // frame-rate conversion or filter capability checks.
+  if (!videoCopy) {
+    // --- HDR / tonemap (ffmpeg.md §4) -------------------------------------
+    if (facts.hdr && tonemap !== 'none') {
+      // The chain normalises the HDR signal to linear light, tone-maps to SDR
+      // and tags the result BT.709. `auto` selects the hable curve.
+      const curve = tonemap === 'bt2390' ? 'bt2390' : 'hable';
+      const chainLast = pixelFormat === 'yuv420p10le' ? 'yuv420p10le' : 'yuv420p';
+      filters.push(
+        'zscale=t=linear:npl=100',
+        'format=gbrpf32le',
+        'zscale=p=bt709',
+        `tonemap=tonemap=${curve}:desat=0`,
+        'zscale=t=bt709:m=bt709:r=tv',
+        `format=${chainLast}`,
+      );
+      warnings.push({
+        code: 'hdr_tonemapped',
+        message: 'HDR source tone-mapped to SDR (BT.709).',
+      });
+    } else if (facts.hdr && tonemap === 'none') {
+      // docs/spec.md §4.3: `none` keeps the HDR signal, which needs a 10-bit
+      // capable encoder; H.264 in this build is 8-bit only and cannot carry it.
+      if (params.video.codec === 'h264') {
+        return {
+          ok: false,
+          error: {
+            code: 'hdr_unsupported',
+            message: 'The H.264 encoder cannot carry HDR metadata without tone mapping.',
+            hint: 'Use hevc/av1/vp9 for tonemap "none", or keep tonemap "auto" to convert to SDR.',
+            details: {
+              transfer: facts.color.transfer,
+              primaries: facts.color.primaries,
+              matrix: facts.color.matrix,
+            },
           },
-        },
-      };
+        };
+      }
+      pixelFormat = 'yuv420p10le';
+      warnings.push({
+        code: 'hdr_tonemap_disabled',
+        message:
+          'HDR metadata is kept without tone mapping and the output is forced to 10-bit; playback may look washed out.',
+      });
     }
-    pixelFormat = 'yuv420p10le';
-    warnings.push({
-      code: 'hdr_tonemap_disabled',
-      message:
-        'HDR metadata is kept without tone mapping and the output is forced to 10-bit; playback may look washed out.',
-    });
-  }
 
-  // --- Geometry -----------------------------------------------------------
-  const sar = parseSar(facts.sar);
-  const nonSquarePixels = sar !== null && sar.numerator !== sar.denominator;
-  const oddPixels = facts.width % 2 === 1 || facts.height % 2 === 1;
-  if (nonSquarePixels || oddPixels) {
-    // Normalise to square, even pixels before any short-side scaling so the
-    // output keeps the display aspect ratio.
-    filters.push('scale=trunc(iw*sar/2)*2:-2', 'setsar=1');
-    warnings.push({
-      code: 'dimensions_adjusted',
-      message:
-        'The source has odd dimensions or non-square pixels; it is normalised to square even pixels.',
-    });
-  }
-
-  const resolution = params.video.resolution;
-  if (resolution !== 'source') {
-    const displayWidth = facts.display_width;
-    const displayHeight = facts.display_height;
-    if (displayWidth === null || displayHeight === null) {
-      return {
-        ok: false,
-        error: {
-          code: 'parameter_invalid',
-          message:
-            'The source dimensions are unknown, so the requested resolution cannot be applied.',
-          hint: 'Probe the source again, or use resolution "source".',
-          details: { fields: [{ field: 'video.resolution', reason: 'source_dimensions_unknown' }] },
-        },
-      };
+    // --- Geometry -----------------------------------------------------------
+    const sar = parseSar(facts.sar);
+    const nonSquarePixels = sar !== null && sar.numerator !== sar.denominator;
+    const oddPixels = facts.width % 2 === 1 || facts.height % 2 === 1;
+    if (nonSquarePixels || oddPixels) {
+      // Normalise to square, even pixels before any short-side scaling so the
+      // output keeps the display aspect ratio.
+      filters.push('scale=trunc(iw*sar/2)*2:-2', 'setsar=1');
+      warnings.push({
+        code: 'dimensions_adjusted',
+        message:
+          'The source has odd dimensions or non-square pixels; it is normalised to square even pixels.',
+      });
     }
-    const target = RESOLUTION_SHORT_SIDE[resolution];
-    const shortSide = Math.min(displayWidth, displayHeight);
-    if (shortSide > target) {
-      if (displayHeight > displayWidth) {
-        filters.push(`scale=-2:${target}`);
-      } else if (displayWidth > displayHeight) {
-        filters.push(`scale=${target}:-2`);
-      } else {
-        filters.push(`scale=${target}:${target}`);
+
+    const resolution = params.video.resolution;
+    if (resolution !== 'source') {
+      const displayWidth = facts.display_width;
+      const displayHeight = facts.display_height;
+      if (displayWidth === null || displayHeight === null) {
+        return {
+          ok: false,
+          error: {
+            code: 'parameter_invalid',
+            message:
+              'The source dimensions are unknown, so the requested resolution cannot be applied.',
+            hint: 'Probe the source again, or use resolution "source".',
+            details: {
+              fields: [{ field: 'video.resolution', reason: 'source_dimensions_unknown' }],
+            },
+          },
+        };
+      }
+      const target = RESOLUTION_SHORT_SIDE[resolution];
+      const shortSide = Math.min(displayWidth, displayHeight);
+      if (shortSide > target) {
+        if (displayHeight > displayWidth) {
+          filters.push(`scale=-2:${target}`);
+        } else if (displayWidth > displayHeight) {
+          filters.push(`scale=${target}:-2`);
+        } else {
+          filters.push(`scale=${target}:${target}`);
+        }
       }
     }
-  }
 
-  // --- Frame rate ---------------------------------------------------------
-  let fps = params.video.fps;
-  if (params.video.fps === null && facts.vfr) {
-    fps = facts.avg_fps;
-    warnings.push({
-      code: 'vfr_converted',
-      message:
-        fps === null
-          ? 'The source is variable frame rate and reports no average frame rate; timing is left to the encoder.'
-          : `The source is variable frame rate; encoding at ${formatNumber(fps)} fps constant.`,
-    });
-  }
-  if (fps !== null) {
-    filters.push(`fps=${formatNumber(fps)}`);
+    // --- Frame rate ---------------------------------------------------------
+    let fps = params.video.fps;
+    if (params.video.fps === null && facts.vfr) {
+      fps = facts.avg_fps;
+      warnings.push({
+        code: 'vfr_converted',
+        message:
+          fps === null
+            ? 'The source is variable frame rate and reports no average frame rate; timing is left to the encoder.'
+            : `The source is variable frame rate; encoding at ${formatNumber(fps)} fps constant.`,
+      });
+    }
+    if (fps !== null) {
+      filters.push(`fps=${formatNumber(fps)}`);
+    }
   }
 
   if (capabilities !== null) {
@@ -432,6 +465,7 @@ export function compileTrial(input: CompileInput): CompileResult {
 
   // --- Pixel format -------------------------------------------------------
   if (
+    !videoCopy &&
     pixelFormat === 'yuv420p' &&
     ((facts.bit_depth ?? 8) > 8 || (facts.pix_fmt ?? '').includes('422'))
   ) {
@@ -442,7 +476,6 @@ export function compileTrial(input: CompileInput): CompileResult {
   }
 
   // --- Audio / subtitles source features ----------------------------------
-  const audioMode = params.audio.mode;
   if (audioMode !== 'none') {
     if (facts.audio.length === 0) {
       warnings.push({
@@ -452,7 +485,7 @@ export function compileTrial(input: CompileInput): CompileResult {
     } else if (facts.audio.length > 1) {
       warnings.push({
         code: 'audio_tracks_dropped',
-        message: 'Only the first audio track is kept.',
+        message: `Only audio track ${audioTrack + 1} of ${facts.audio.length} is kept.`,
       });
     }
   }
@@ -472,94 +505,98 @@ export function compileTrial(input: CompileInput): CompileResult {
   const derived: string[] = [];
   const codecFlags: string[] = [];
   let qualityOption: string | null = null;
+  let speedValue: string | null = null;
+  let advancedFlags: string[] = [];
 
   const durationMs = trimmedDurationMs(facts, params);
   let pass1: TwoPassPlan | null = null;
 
-  if (targetMb !== null) {
-    // docs/ffmpeg.md §6.1: total kbps = mb * 8192 / s; the video rate
-    // subtracts the audio rate and 1% container overhead. `target_size_mb`
-    // overrides quality entirely (§6.3), so the hash keeps the target.
-    const durationS = durationMs !== null && durationMs > 0 ? durationMs / 1000 : null;
-    if (durationS === null) {
-      return {
-        ok: false,
-        error: {
-          code: 'parameter_invalid',
-          message: 'The source duration is unknown, so the target size cannot be planned.',
-          hint: 'Probe the source again, or set video.quality or video.bitrate instead.',
-          details: { fields: [{ field: 'target_size_mb', reason: 'duration_required' }] },
-        },
-      };
-    }
-    const audioKbps =
-      audioMode === 'encode'
-        ? (params.audio.bitrate ?? 0) / 1000
-        : audioMode === 'copy'
-          ? (facts.audio[0]?.bitrate ?? 0) / 1000
-          : 0;
-    const videoKbps = Math.round(((targetMb * 8192) / durationS) * 0.99 - audioKbps);
-    if (videoKbps <= 0) {
-      return {
-        ok: false,
-        error: {
-          code: 'parameter_invalid',
-          message: 'The target size is too small for this duration and audio rate.',
-          hint: 'Raise target_size_mb, or trim the source; the video bitrate cannot be zero.',
-          details: {
-            fields: [{ field: 'target_size_mb', reason: 'target_too_small' }],
-            video_kbps: videoKbps,
+  if (!videoCopy && plan !== null) {
+    if (targetMb !== null) {
+      // docs/ffmpeg.md §6.1: total kbps = mb * 8192 / s; the video rate
+      // subtracts the audio rate and 1% container overhead. `target_size_mb`
+      // overrides quality entirely (§6.3), so the hash keeps the target.
+      const durationS = durationMs !== null && durationMs > 0 ? durationMs / 1000 : null;
+      if (durationS === null) {
+        return {
+          ok: false,
+          error: {
+            code: 'parameter_invalid',
+            message: 'The source duration is unknown, so the target size cannot be planned.',
+            hint: 'Probe the source again, or set video.quality or video.bitrate instead.',
+            details: { fields: [{ field: 'target_size_mb', reason: 'duration_required' }] },
           },
-        },
-      };
-    }
-    if (videoKbps > 1_000_000) {
-      return {
-        ok: false,
-        error: {
-          code: 'parameter_invalid',
-          message: 'The derived video bitrate exceeds the reasonable range.',
-          hint: 'Lower target_size_mb; the bitrate field itself stops at 1 Gbit/s.',
-          details: {
-            fields: [{ field: 'target_size_mb', reason: 'target_too_large' }],
-            video_kbps: videoKbps,
+        };
+      }
+      const audioKbps =
+        audioMode === 'encode'
+          ? (params.audio.bitrate ?? 0) / 1000
+          : audioMode === 'copy'
+            ? (facts.audio[0]?.bitrate ?? 0) / 1000
+            : 0;
+      const videoKbps = Math.round(((targetMb * 8192) / durationS) * 0.99 - audioKbps);
+      if (videoKbps <= 0) {
+        return {
+          ok: false,
+          error: {
+            code: 'parameter_invalid',
+            message: 'The target size is too small for this duration and audio rate.',
+            hint: 'Raise target_size_mb, or trim the source; the video bitrate cannot be zero.',
+            details: {
+              fields: [{ field: 'target_size_mb', reason: 'target_too_small' }],
+              video_kbps: videoKbps,
+            },
           },
-        },
-      };
+        };
+      }
+      if (videoKbps > 1_000_000) {
+        return {
+          ok: false,
+          error: {
+            code: 'parameter_invalid',
+            message: 'The derived video bitrate exceeds the reasonable range.',
+            hint: 'Lower target_size_mb; the bitrate field itself stops at 1 Gbit/s.',
+            details: {
+              fields: [{ field: 'target_size_mb', reason: 'target_too_large' }],
+              video_kbps: videoKbps,
+            },
+          },
+        };
+      }
+      // `videoKbps` is kbps (ffmpeg.md §6.1); `-b:v` takes bits per second.
+      const built = bitrateFlags(plan, videoKbps * 1000);
+      codecFlags.push(...built);
+      derived.push(...built);
+      if (params.video.hwaccel !== 'none') {
+        warnings.push({
+          code: 'two_pass_unsupported',
+          message:
+            'Hardware encoders do not support two-pass rate control; a single pass targets the bitrate and the size will be less exact.',
+        });
+      } else if (input.passlogBase !== undefined && input.passlogBase !== null) {
+        pass1 = { argv: [], passlog_prefix: input.passlogBase };
+      }
+    } else if (quality !== null) {
+      qualityOption = plan.qualityOption;
+      const built = qualityFlags(plan, quality);
+      codecFlags.push(...built.flags);
+      derived.push(...built.derived);
+    } else if (bitrate !== null) {
+      const built = bitrateFlags(plan, bitrate);
+      codecFlags.push(...built);
+      derived.push(...built);
     }
-    // `videoKbps` is kbps (ffmpeg.md §6.1); `-b:v` takes bits per second.
-    const built = bitrateFlags(plan, videoKbps * 1000);
-    codecFlags.push(...built);
-    derived.push(...built);
-    if (params.video.hwaccel !== 'none') {
-      warnings.push({
-        code: 'two_pass_unsupported',
-        message:
-          'Hardware encoders do not support two-pass rate control; a single pass targets the bitrate and the size will be less exact.',
-      });
-    } else if (input.passlogBase !== undefined && input.passlogBase !== null) {
-      pass1 = { argv: [], passlog_prefix: input.passlogBase };
+
+    speedValue = plan.speed[params.video.speed];
+    codecFlags.push(plan.speedOption, speedValue);
+    const speedExtras = plan.speedExtras?.[params.video.speed];
+    if (speedExtras !== undefined) {
+      codecFlags.push(...speedExtras);
+      derived.push(...speedExtras);
     }
-  } else if (quality !== null) {
-    qualityOption = plan.qualityOption;
-    const built = qualityFlags(plan, quality);
-    codecFlags.push(...built.flags);
-    derived.push(...built.derived);
-  } else if (bitrate !== null) {
-    const built = bitrateFlags(plan, bitrate);
-    codecFlags.push(...built);
-    derived.push(...built);
-  }
 
-  const speedValue = plan.speed[params.video.speed];
-  codecFlags.push(plan.speedOption, speedValue);
-  const speedExtras = plan.speedExtras?.[params.video.speed];
-  if (speedExtras !== undefined) {
-    codecFlags.push(...speedExtras);
-    derived.push(...speedExtras);
+    advancedFlags = advancedToFlags(params.video.advanced);
   }
-
-  const advancedFlags = advancedToFlags(params.video.advanced);
 
   const audioFlags: string[] = [];
   if (audioMode === 'none') {
@@ -573,8 +610,15 @@ export function compileTrial(input: CompileInput): CompileResult {
     if (params.audio.bitrate !== null) {
       audioFlags.push('-b:a', String(params.audio.bitrate));
     }
-    audioFlags.push('-ac', '2');
-    derived.push('-ac', '2');
+    if (params.audio.channels === 'stereo' || params.audio.channels === 'mono') {
+      const count = params.audio.channels === 'mono' ? '1' : '2';
+      audioFlags.push('-ac', count);
+      derived.push('-ac', count);
+    }
+    if (params.audio.sample_rate !== null) {
+      audioFlags.push('-ar', String(params.audio.sample_rate));
+      derived.push('-ar', String(params.audio.sample_rate));
+    }
   }
 
   const subtitleFlags: string[] = params.subtitles === 'copy' ? ['-c:s', 'copy'] : ['-sn'];
@@ -589,8 +633,10 @@ export function compileTrial(input: CompileInput): CompileResult {
     derived.push('-movflags', '+faststart');
   }
 
-  const pixFmtFlags = ['-pix_fmt', pixelFormat];
-  derived.unshift(...pixFmtFlags);
+  const pixFmtFlags = videoCopy ? [] : ['-pix_fmt', pixelFormat];
+  if (pixFmtFlags.length > 0) {
+    derived.unshift(...pixFmtFlags);
+  }
 
   // --- argv ---------------------------------------------------------------
   // The executable is not part of the stored argv: the runner spawns
@@ -604,10 +650,11 @@ export function compileTrial(input: CompileInput): CompileResult {
     argv.push('-t', formatSeconds(durationMs));
   }
 
-  // Stream selection: first video, first audio, and (only for mkv copy) subs.
+  // Stream selection: first video, the chosen audio track, and (only for mkv
+  // copy) subs.
   argv.push('-map', '0:v:0');
   if (audioMode !== 'none' && facts.audio.length > 0) {
-    argv.push('-map', '0:a:0');
+    argv.push('-map', `0:a:${audioTrack}`);
   }
   if (params.subtitles === 'copy') {
     argv.push('-map', '0:s?');
@@ -616,7 +663,11 @@ export function compileTrial(input: CompileInput): CompileResult {
   if (filters.length > 0) {
     argv.push('-vf', filters.join(','));
   }
-  argv.push('-c:v', plan.name, ...codecFlags, ...advancedFlags, ...pixFmtFlags);
+  if (videoCopy) {
+    argv.push('-c:v', 'copy');
+  } else if (plan !== null) {
+    argv.push('-c:v', plan.name, ...codecFlags, ...advancedFlags, ...pixFmtFlags);
+  }
   argv.push(...audioFlags, ...subtitleFlags, ...muxerFlags);
   // `-progress pipe:1` makes the runner parse key=value progress blocks from
   // stdout; `-nostats` keeps plain `stats` lines out of that stream.
@@ -630,10 +681,10 @@ export function compileTrial(input: CompileInput): CompileResult {
   }
 
   const compiled: CompiledView = {
-    encoder: plan.name,
+    encoder: plan?.name ?? 'copy',
     quality_option: qualityOption,
     quality_value: quality,
-    speed_option: plan.speedOption,
+    speed_option: plan?.speedOption ?? null,
     speed_value: speedValue,
     filters,
     derived_flags: derived,

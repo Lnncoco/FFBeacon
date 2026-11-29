@@ -1,6 +1,6 @@
 /**
  * Pure helpers only. This package must never spawn a process or touch the file
- * system; `apps/ffbeacon` owns execution.
+ * system; `apps/core` owns execution.
  */
 
 export * from './capabilities';

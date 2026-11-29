@@ -8,6 +8,7 @@ import { z } from 'zod';
 export const ERROR_CODES = [
   'ffmpeg_missing',
   'ffmpeg_unsupported',
+  'ffmpeg_install_failed',
   'input_unreadable',
   'input_incomplete',
   'encoder_missing',

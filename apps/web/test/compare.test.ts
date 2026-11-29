@@ -9,6 +9,7 @@ import {
 
 const params = {
   video: {
+    mode: 'encode',
     codec: 'h264',
     hwaccel: 'none',
     quality: 23,
@@ -20,7 +21,14 @@ const params = {
     tonemap: 'auto',
     advanced: {},
   },
-  audio: { mode: 'encode', codec: 'aac', bitrate: 128000 },
+  audio: {
+    mode: 'encode',
+    codec: 'aac',
+    bitrate: 128000,
+    channels: 'stereo',
+    sample_rate: null,
+    track: null,
+  },
   container: 'mp4',
   faststart: true,
   subtitles: 'none',
@@ -53,6 +61,7 @@ function detail(overrides: Partial<TaskDetail> = {}): TaskDetail {
       group_id: 'g_1',
       source_name: 'a.mp4',
       output_name: 'a.mp4',
+      params_label: 'H.264 · CRF 23',
       progress: 1,
       phase: null,
       speed: null,

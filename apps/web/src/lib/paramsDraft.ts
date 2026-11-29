@@ -1,4 +1,5 @@
 import {
+  type AudioChannels,
   type AudioCodec,
   type AudioMode,
   CONTAINER_AUDIO_CODECS,
@@ -32,9 +33,11 @@ export type Provenance = Record<string, ParamSource>;
 export interface ParamsDraft {
   container: ParamsContainer;
   codec: VideoCodec;
-  mode: 'quality' | 'bitrate';
+  /** `copy` remuxes the source video; the other three re-encode it. */
+  mode: 'copy' | 'quality' | 'bitrate' | 'target';
   qualityText: string;
   bitrateText: string;
+  targetSizeText: string;
   resolution: VideoResolution;
   speed: VideoSpeed;
   fpsText: string;
@@ -50,6 +53,9 @@ export interface ParamsDraft {
   audioMode: AudioMode;
   audioCodec: AudioCodec;
   audioBitrateText: string;
+  audioChannels: AudioChannels;
+  audioSampleRateText: string;
+  audioTrackText: string;
   faststart: boolean;
   subtitles: SubtitlesMode;
   trimStartText: string;
@@ -81,6 +87,11 @@ export const AUDIO_MODE_LABEL: Record<AudioMode, string> = {
   copy: '直通复制',
   none: '去音频',
 };
+export const AUDIO_CHANNELS_LABEL: Record<AudioChannels, string> = {
+  source: '跟随源',
+  mono: '单声道',
+  stereo: '立体声',
+};
 export const AUDIO_CODEC_LABEL: Record<AudioCodec, string> = {
   aac: 'AAC',
   opus: 'Opus',
@@ -93,9 +104,11 @@ export const PIXEL_FORMAT_LABEL: Record<VideoPixelFormat, string> = {
 export const INITIAL_DRAFT: ParamsDraft = {
   container: 'mp4',
   codec: 'h264',
-  mode: 'quality',
+  // Default to a verbatim remux: loading a file never silently compresses it.
+  mode: 'copy',
   qualityText: String(QUALITY_DEFAULT.h264),
   bitrateText: '4000',
+  targetSizeText: '500',
   resolution: 'source',
   speed: 'medium',
   fpsText: '',
@@ -104,6 +117,9 @@ export const INITIAL_DRAFT: ParamsDraft = {
   audioMode: 'encode',
   audioCodec: 'aac',
   audioBitrateText: '128',
+  audioChannels: 'stereo',
+  audioSampleRateText: '',
+  audioTrackText: '',
   faststart: true,
   subtitles: 'none',
   trimStartText: '',
@@ -118,17 +134,20 @@ export interface DraftIssue {
 export function draftToInput(draft: ParamsDraft): ParamsInput {
   const fps = parseDecimal(draft.fpsText);
   const advanced = compactAdvanced(draft);
+  const copy = draft.mode === 'copy';
   return {
     container: draft.container,
     video: {
+      mode: copy ? 'copy' : 'encode',
       codec: draft.codec,
       quality: draft.mode === 'quality' ? parseWhole(draft.qualityText) : null,
       bitrate: draft.mode === 'bitrate' ? toBps(draft.bitrateText) : null,
-      resolution: draft.resolution,
+      // Copy keeps the source geometry; residual editor state must not leak in.
+      resolution: copy ? 'source' : draft.resolution,
       speed: draft.speed,
-      fps: draft.fpsText.trim() === '' ? undefined : fps,
-      pixel_format: draft.pixelFormat,
-      ...(Object.keys(advanced).length > 0 ? { advanced } : {}),
+      fps: copy || draft.fpsText.trim() === '' ? undefined : fps,
+      pixel_format: copy ? 'yuv420p' : draft.pixelFormat,
+      ...(!copy && Object.keys(advanced).length > 0 ? { advanced } : {}),
     },
     audio: {
       mode: draft.audioMode,
@@ -139,6 +158,18 @@ export function draftToInput(draft: ParamsDraft): ParamsInput {
             ? null
             : toBps(draft.audioBitrateText)
           : null,
+      // Channels/sample rate only exist for a re-encode; the server rejects
+      // them otherwise and the copy path would ignore them silently.
+      ...(draft.audioMode === 'encode'
+        ? {
+            channels: draft.audioChannels,
+            sample_rate:
+              draft.audioSampleRateText.trim() === ''
+                ? null
+                : parseWhole(draft.audioSampleRateText),
+          }
+        : {}),
+      track: draft.audioTrackText.trim() === '' ? null : parseWhole(draft.audioTrackText),
     },
     faststart: draft.faststart,
     subtitles: draft.subtitles,
@@ -146,89 +177,110 @@ export function draftToInput(draft: ParamsDraft): ParamsInput {
       start_ms: toMs(draft.trimStartText) ?? 0,
       end_ms: draft.trimEndText.trim() === '' ? null : toMs(draft.trimEndText),
     },
+    target_size_mb: draft.mode === 'target' ? parseDecimal(draft.targetSizeText) : null,
   };
 }
 
 /** Mirrors the server rules that the UI can check without a round trip. */
 export function validateDraft(draft: ParamsDraft): DraftIssue[] {
   const issues: DraftIssue[] = [];
-  const qualityMax = QUALITY_MAX[draft.codec];
-  if (draft.mode === 'quality') {
-    const quality = parseWhole(draft.qualityText);
-    if (quality === null || quality > qualityMax) {
+  const copyMode = draft.mode === 'copy';
+  if (!copyMode) {
+    const qualityMax = QUALITY_MAX[draft.codec];
+    if (draft.mode === 'quality') {
+      const quality = parseWhole(draft.qualityText);
+      if (quality === null || quality > qualityMax) {
+        issues.push({
+          field: 'video.quality',
+          message: `CRF 需为 0–${qualityMax} 之间的整数（${CODEC_LABEL[draft.codec]}）`,
+        });
+      }
+    } else if (draft.mode === 'bitrate') {
+      const bitrate = toBps(draft.bitrateText);
+      if (bitrate === null || bitrate < 1000 || bitrate > 1_000_000_000) {
+        issues.push({ field: 'video.bitrate', message: '视频码率需为 1–1000000 kbps' });
+      }
+    } else {
+      const target = parseDecimal(draft.targetSizeText);
+      if (target === null || target < 1 || target > 102_400) {
+        issues.push({ field: 'target_size_mb', message: '目标体积需为 1–102400 MB' });
+      }
+    }
+
+    if (draft.fpsText.trim() !== '') {
+      const fps = parseDecimal(draft.fpsText);
+      if (fps === null || fps < 0.1 || fps > 240) {
+        issues.push({ field: 'video.fps', message: '帧率需在 0.1–240 之间' });
+      }
+    }
+
+    const gop = optionalInt(
+      draft.advanced.gopText,
+      1,
+      100_000,
+      'video.advanced.gop',
+      'GOP 需为 1–100000 的整数',
+    );
+    if (gop) {
+      issues.push(gop);
+    }
+    const bframes = optionalInt(
+      draft.advanced.bframesText,
+      0,
+      16,
+      'video.advanced.bframes',
+      'B 帧需为 0–16 的整数',
+    );
+    if (bframes) {
+      issues.push(bframes);
+    }
+    const refs = optionalInt(
+      draft.advanced.refsText,
+      1,
+      16,
+      'video.advanced.refs',
+      '参考帧需为 1–16 的整数',
+    );
+    if (refs) {
+      issues.push(refs);
+    }
+    for (const [key, value] of Object.entries({
+      profile: draft.advanced.profile,
+      level: draft.advanced.level,
+      tune: draft.advanced.tune,
+    })) {
+      if (value.length > 32) {
+        issues.push({ field: `video.advanced.${key}`, message: '最长为 32 个字符' });
+      }
+    }
+    const profile = draft.advanced.profile.trim();
+    if (profile !== '' && !VIDEO_PROFILE_BY_CODEC[draft.codec].includes(profile)) {
       issues.push({
-        field: 'video.quality',
-        message: `CRF 需为 0–${qualityMax} 之间的整数（${CODEC_LABEL[draft.codec]}）`,
+        field: 'video.advanced.profile',
+        message: `${CODEC_LABEL[draft.codec]} 可用：${VIDEO_PROFILE_BY_CODEC[draft.codec].slice(0, 5).join(' / ')}${VIDEO_PROFILE_BY_CODEC[draft.codec].length > 5 ? ' 等' : ''}`,
       });
     }
-  } else {
-    const bitrate = toBps(draft.bitrateText);
-    if (bitrate === null || bitrate < 1000 || bitrate > 1_000_000_000) {
-      issues.push({ field: 'video.bitrate', message: '视频码率需为 1–1000000 kbps' });
+    if (draft.advanced.tune.trim() !== '' && draft.codec !== 'h264' && draft.codec !== 'hevc') {
+      issues.push({ field: 'video.advanced.tune', message: 'Tune 仅支持 H.264 / H.265' });
     }
-  }
-
-  if (draft.fpsText.trim() !== '') {
-    const fps = parseDecimal(draft.fpsText);
-    if (fps === null || fps < 0.1 || fps > 240) {
-      issues.push({ field: 'video.fps', message: '帧率需在 0.1–240 之间' });
-    }
-  }
-
-  const gop = optionalInt(
-    draft.advanced.gopText,
-    1,
-    100_000,
-    'video.advanced.gop',
-    'GOP 需为 1–100000 的整数',
-  );
-  if (gop) {
-    issues.push(gop);
-  }
-  const bframes = optionalInt(
-    draft.advanced.bframesText,
-    0,
-    16,
-    'video.advanced.bframes',
-    'B 帧需为 0–16 的整数',
-  );
-  if (bframes) {
-    issues.push(bframes);
-  }
-  const refs = optionalInt(
-    draft.advanced.refsText,
-    1,
-    16,
-    'video.advanced.refs',
-    '参考帧需为 1–16 的整数',
-  );
-  if (refs) {
-    issues.push(refs);
-  }
-  for (const [key, value] of Object.entries({
-    profile: draft.advanced.profile,
-    level: draft.advanced.level,
-    tune: draft.advanced.tune,
-  })) {
-    if (value.length > 32) {
-      issues.push({ field: `video.advanced.${key}`, message: '最长为 32 个字符' });
-    }
-  }
-  const profile = draft.advanced.profile.trim();
-  if (profile !== '' && !VIDEO_PROFILE_BY_CODEC[draft.codec].includes(profile)) {
-    issues.push({
-      field: 'video.advanced.profile',
-      message: `${CODEC_LABEL[draft.codec]} 可用：${VIDEO_PROFILE_BY_CODEC[draft.codec].slice(0, 5).join(' / ')}${VIDEO_PROFILE_BY_CODEC[draft.codec].length > 5 ? ' 等' : ''}`,
-    });
-  }
-  if (draft.advanced.tune.trim() !== '' && draft.codec !== 'h264' && draft.codec !== 'hevc') {
-    issues.push({ field: 'video.advanced.tune', message: 'Tune 仅支持 H.264 / H.265' });
   }
 
   if (draft.audioMode === 'encode' && draft.audioBitrateText.trim() !== '') {
     const bitrate = toBps(draft.audioBitrateText);
     if (bitrate === null || bitrate < 1000 || bitrate > 1_000_000) {
       issues.push({ field: 'audio.bitrate', message: '音频码率需为 1–1000 kbps' });
+    }
+  }
+  if (draft.audioMode === 'encode' && draft.audioSampleRateText.trim() !== '') {
+    const rate = parseWhole(draft.audioSampleRateText);
+    if (rate === null || rate < 8000 || rate > 192_000) {
+      issues.push({ field: 'audio.sample_rate', message: '采样率需为 8000–192000 Hz' });
+    }
+  }
+  if (draft.audioTrackText.trim() !== '') {
+    const track = parseWhole(draft.audioTrackText);
+    if (track === null || track > 63) {
+      issues.push({ field: 'audio.track', message: '音轨序号需为 0–63 的整数' });
     }
   }
 
@@ -265,21 +317,28 @@ export function fitAudioCodec(container: ParamsContainer, codec: AudioCodec): Au
 /** Composer-facing summary of one expanded parameter set. */
 export function describeExpanded(params: ExpandedParams): { label: string; value: string }[] {
   const video = params.video;
+  const copy = video.mode === 'copy';
   const quality =
-    video.quality !== null ? `CRF ${video.quality}` : `${formatKbps(video.bitrate)} kbps 目标码率`;
+    params.target_size_mb !== null
+      ? `目标 ${params.target_size_mb} MB（两遍编码）`
+      : video.quality !== null
+        ? `CRF ${video.quality}`
+        : `${formatKbps(video.bitrate)} kbps 目标码率`;
   const rows: { label: string; value: string }[] = [
-    { label: '视频', value: `${CODEC_LABEL[video.codec]} · ${quality}` },
+    {
+      label: '视频',
+      value: copy ? '直通复制（不重编码）' : `${CODEC_LABEL[video.codec]} · ${quality}`,
+    },
     {
       label: '画面',
-      value: `${RESOLUTION_LABEL[video.resolution]} · ${video.fps === null ? '保持源帧率' : `${video.fps} fps`} · ${PIXEL_FORMAT_LABEL[video.pixel_format]}`,
+      value: copy
+        ? '保持源画面与帧率'
+        : `${RESOLUTION_LABEL[video.resolution]} · ${video.fps === null ? '保持源帧率' : `${video.fps} fps`} · ${PIXEL_FORMAT_LABEL[video.pixel_format]}`,
     },
-    { label: '速度', value: SPEED_LABEL[video.speed] },
+    { label: '速度', value: copy ? '不适用' : SPEED_LABEL[video.speed] },
     {
       label: '音频',
-      value:
-        params.audio.mode === 'encode'
-          ? `重新编码 ${params.audio.codec === null ? '—' : AUDIO_CODEC_LABEL[params.audio.codec]} · ${params.audio.bitrate === null ? '自动码率' : `${formatKbps(params.audio.bitrate)} kbps`}`
-          : AUDIO_MODE_LABEL[params.audio.mode],
+      value: audioSummary(params),
     },
     {
       label: '封装',
@@ -302,6 +361,27 @@ export function describeExpanded(params: ExpandedParams): { label: string; value
     rows.push({ label: '高级', value: advanced });
   }
   return rows;
+}
+
+function audioSummary(params: ExpandedParams): string {
+  const audio = params.audio;
+  if (audio.mode !== 'encode') {
+    return AUDIO_MODE_LABEL[audio.mode];
+  }
+  const parts = [
+    `重新编码 ${audio.codec === null ? '—' : AUDIO_CODEC_LABEL[audio.codec]}`,
+    audio.bitrate === null ? '自动码率' : `${formatKbps(audio.bitrate)} kbps`,
+  ];
+  if (audio.channels !== 'source') {
+    parts.push(AUDIO_CHANNELS_LABEL[audio.channels]);
+  }
+  if (audio.sample_rate !== null) {
+    parts.push(`${audio.sample_rate} Hz`);
+  }
+  if (audio.track !== null) {
+    parts.push(`第 ${audio.track + 1} 条音轨`);
+  }
+  return parts.join(' · ');
 }
 
 export interface ParamDiff {
@@ -435,6 +515,14 @@ function draftFromInput(base: ParamsDraft, input: ParamsInput): ParamsDraft {
     if (video.codec !== undefined) {
       next.codec = video.codec;
     }
+    if (video.mode === 'copy') {
+      next.mode = 'copy';
+      next.qualityText = String(QUALITY_DEFAULT[next.codec]);
+    } else if (video.mode === undefined) {
+      // A suggestion that carries no mode means a re-encode; never inherit
+      // the editor's copy mode silently.
+      next.mode = 'quality';
+    }
     if (video.quality !== undefined && video.quality !== null) {
       next.mode = 'quality';
       next.qualityText = String(video.quality);
@@ -442,6 +530,11 @@ function draftFromInput(base: ParamsDraft, input: ParamsInput): ParamsDraft {
     if (video.bitrate !== undefined && video.bitrate !== null) {
       next.mode = 'bitrate';
       next.bitrateText = formatKbps(video.bitrate);
+    }
+    // Target size wins over the per-video fields (docs/spec.md §4.5).
+    if (input.target_size_mb !== undefined && input.target_size_mb !== null) {
+      next.mode = 'target';
+      next.targetSizeText = String(Number(input.target_size_mb.toFixed(2)));
     }
     if (video.resolution !== undefined) {
       next.resolution = video.resolution;
@@ -475,6 +568,15 @@ function draftFromInput(base: ParamsDraft, input: ParamsInput): ParamsDraft {
     }
     if (audio.bitrate !== undefined) {
       next.audioBitrateText = audio.bitrate === null ? '' : formatKbps(audio.bitrate);
+    }
+    if (audio.channels !== undefined) {
+      next.audioChannels = audio.channels;
+    }
+    if (audio.sample_rate !== undefined) {
+      next.audioSampleRateText = audio.sample_rate === null ? '' : String(audio.sample_rate);
+    }
+    if (audio.track !== undefined) {
+      next.audioTrackText = audio.track === null ? '' : String(audio.track);
     }
   }
   if (input.faststart !== undefined) {
@@ -525,6 +627,7 @@ function draftFromExpanded(base: ParamsDraft, params: ExpandedParams): ParamsDra
   return draftFromInput(base, {
     container: params.container,
     video: {
+      mode: params.video.mode,
       codec: params.video.codec,
       quality: params.video.quality,
       bitrate: params.video.bitrate,
@@ -546,6 +649,7 @@ function provenanceOfInput(input: ParamsInput): Provenance {
   if (input.container !== undefined) keys.push('container');
   const video = input.video;
   if (video) {
+    if (video.mode !== undefined) keys.push('video.mode');
     if (video.codec !== undefined) keys.push('video.codec');
     if (video.quality !== undefined) keys.push('video.quality');
     if (video.bitrate !== undefined) keys.push('video.bitrate');
@@ -565,9 +669,15 @@ function provenanceOfInput(input: ParamsInput): Provenance {
     if (audio.mode !== undefined) keys.push('audio.mode');
     if (audio.codec !== undefined) keys.push('audio.codec');
     if (audio.bitrate !== undefined) keys.push('audio.bitrate');
+    if (audio.channels !== undefined) keys.push('audio.channels');
+    if (audio.sample_rate !== undefined) keys.push('audio.sample_rate');
+    if (audio.track !== undefined) keys.push('audio.track');
   }
   if (input.faststart !== undefined) keys.push('faststart');
   if (input.subtitles !== undefined) keys.push('subtitles');
+  if (input.target_size_mb !== undefined && input.target_size_mb !== null) {
+    keys.push('target_size_mb');
+  }
   const trim = input.trim;
   if (trim?.start_ms !== undefined) keys.push('trim.start_ms');
   if (trim?.end_ms !== undefined) keys.push('trim.end_ms');
@@ -576,9 +686,11 @@ function provenanceOfInput(input: ParamsInput): Provenance {
 
 const ALL_PARAM_KEYS = [
   'container',
+  'video.mode',
   'video.codec',
   'video.quality',
   'video.bitrate',
+  'target_size_mb',
   'video.speed',
   'video.resolution',
   'video.fps',
@@ -592,6 +704,9 @@ const ALL_PARAM_KEYS = [
   'audio.mode',
   'audio.codec',
   'audio.bitrate',
+  'audio.channels',
+  'audio.sample_rate',
+  'audio.track',
   'faststart',
   'subtitles',
   'trim.start_ms',
@@ -600,6 +715,11 @@ const ALL_PARAM_KEYS = [
 
 const DIFF_FIELDS: { key: string; label: string; read: (params: ExpandedParams) => string }[] = [
   { key: 'container', label: '容器', read: (p) => p.container.toUpperCase() },
+  {
+    key: 'video.mode',
+    label: '压缩方式',
+    read: (p) => (p.video.mode === 'copy' ? '直通复制' : '重新编码'),
+  },
   { key: 'video.codec', label: '视频编码', read: (p) => CODEC_LABEL[p.video.codec] },
   {
     key: 'video.quality',
@@ -610,6 +730,11 @@ const DIFF_FIELDS: { key: string; label: string; read: (params: ExpandedParams) 
     key: 'video.bitrate',
     label: '视频码率',
     read: (p) => (p.video.bitrate === null ? '—' : `${formatKbps(p.video.bitrate)} kbps`),
+  },
+  {
+    key: 'target_size_mb',
+    label: '目标体积',
+    read: (p) => (p.target_size_mb === null ? '—' : `${p.target_size_mb} MB`),
   },
   { key: 'video.speed', label: '速度', read: (p) => SPEED_LABEL[p.video.speed] },
   { key: 'video.resolution', label: '尺寸', read: (p) => RESOLUTION_LABEL[p.video.resolution] },
@@ -655,6 +780,21 @@ const DIFF_FIELDS: { key: string; label: string; read: (params: ExpandedParams) 
     key: 'audio.bitrate',
     label: '音频码率',
     read: (p) => (p.audio.bitrate === null ? '自动' : `${formatKbps(p.audio.bitrate)} kbps`),
+  },
+  {
+    key: 'audio.channels',
+    label: '音频声道',
+    read: (p) => AUDIO_CHANNELS_LABEL[p.audio.channels],
+  },
+  {
+    key: 'audio.sample_rate',
+    label: '采样率',
+    read: (p) => (p.audio.sample_rate === null ? '跟随源' : `${p.audio.sample_rate} Hz`),
+  },
+  {
+    key: 'audio.track',
+    label: '音轨',
+    read: (p) => (p.audio.track === null ? '第 1 条' : `第 ${p.audio.track + 1} 条`),
   },
   { key: 'faststart', label: 'faststart', read: (p) => (p.faststart ? '开启' : '关闭') },
   { key: 'subtitles', label: '字幕', read: (p) => (p.subtitles === 'copy' ? '复制' : '不保留') },

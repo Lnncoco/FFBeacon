@@ -214,6 +214,7 @@ describe('public vs full /api/info payloads', () => {
       commit: 'e2205f4',
       schema: ENVELOPE_SCHEMA_VERSION,
       params_contract: PARAMS_CONTRACT,
+      web_assets: true,
       server: {
         url: 'http://127.0.0.1:7701',
         port: 7701,
@@ -238,6 +239,7 @@ describe('public vs full /api/info payloads', () => {
       commit: 'e2205f4',
       schema: ENVELOPE_SCHEMA_VERSION,
       params_contract: PARAMS_CONTRACT,
+      web_assets: true,
       seq: 7,
       server: {
         url: 'http://127.0.0.1:7701',
@@ -322,6 +324,7 @@ function sampleSummary(overrides: Record<string, unknown> = {}) {
     group_id: 'g_1',
     source_name: 'a.mp4',
     output_name: 'a.ffbeacon.mp4',
+    params_label: 'H.264 · CRF 23',
     progress: 0.42,
     phase: 'encoding',
     speed: 2.1,

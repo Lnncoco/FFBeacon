@@ -11,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
+import { issueText } from '../lib/fieldIssues';
 import {
   diffExpanded,
   draftToInput,
@@ -27,7 +28,14 @@ interface AiImportDialogProps {
   onApply: (draft: ParamsDraft, provenance: Provenance, changedCount: number) => void;
 }
 
-const PLACEHOLDER = `{"video":{"codec":"hevc","quality":28,"resolution":"1080p"},"audio":{"mode":"encode","codec":"aac","bitrate":192000}}`;
+const SAMPLE = `{
+  "video": { "codec": "hevc", "quality": 28, "resolution": "1080p" },
+  "audio": { "mode": "encode", "codec": "aac", "bitrate": 192000 },
+  "container": "mp4"
+}`;
+
+const PLACEHOLDER =
+  '{"video":{"codec":"hevc","quality":28,"resolution":"1080p"},"audio":{"mode":"encode","codec":"aac","bitrate":192000}}';
 
 /**
  * Pasted AI / CLI suggestion -> validated draft overlay. The dialog never
@@ -47,8 +55,13 @@ export function AiImportDialog({ base, onClose, onApply }: AiImportDialogProps) 
       return;
     }
     const current = expandParams(draftToInput(base));
+    // Apply overlays the suggestion draft onto the base, so the diff must use
+    // that exact draft; diffing the standalone expansion would promise values
+    // the request never sends (e.g. a residual target-size mode).
+    const applied = expandParams(draftToInput(parsed.suggestion.draft));
     setCurrentBroken(!current.ok);
-    setDiff(diffExpanded(current.ok ? current.params : null, parsed.suggestion.expanded));
+    const next = applied.ok ? applied.params : parsed.suggestion.expanded;
+    setDiff(diffExpanded(current.ok ? current.params : null, next));
   };
 
   const apply = (): void => {
@@ -84,6 +97,33 @@ export function AiImportDialog({ base, onClose, onApply }: AiImportDialogProps) 
             className="h-40 resize-none font-mono text-meta leading-relaxed whitespace-pre"
           />
 
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="outline"
+              size="xs"
+              onClick={() => {
+                setText(SAMPLE);
+                setResult(null);
+                setDiff([]);
+              }}
+            >
+              插入示例
+            </Button>
+            <Button
+              variant="outline"
+              size="xs"
+              title="把当前编辑器里的参数填进来，改几项再校验"
+              onClick={() => {
+                setText(JSON.stringify(draftToInput(base), null, 2));
+                setResult(null);
+                setDiff([]);
+              }}
+            >
+              填入当前参数
+            </Button>
+            <span className="text-2xs text-muted-foreground">字段用契约名；不确定就先插入示例</span>
+          </div>
+
           <div className="flex items-center justify-between gap-3">
             <Button variant="link" size="sm" onClick={compare} disabled={text.trim() === ''}>
               校验并对比
@@ -108,10 +148,13 @@ export function AiImportDialog({ base, onClose, onApply }: AiImportDialogProps) 
                 </AlertDescription>
               ) : null}
               {result.fields.length > 0 ? (
-                <ul className="mt-1 space-y-0.5 font-mono text-meta leading-relaxed text-muted-foreground">
+                <ul className="mt-1 space-y-0.5 text-meta leading-relaxed text-muted-foreground">
                   {result.fields.map((issue) => (
-                    <li key={`${issue.field}:${issue.reason}`}>
-                      {issue.field}: {issue.reason}
+                    <li
+                      key={`${issue.field}:${issue.reason}`}
+                      title={`${issue.field}: ${issue.reason}`}
+                    >
+                      {issueText(issue.field, issue.reason)}
                     </li>
                   ))}
                 </ul>
@@ -153,7 +196,11 @@ export function AiImportDialog({ base, onClose, onApply }: AiImportDialogProps) 
             取消
           </Button>
           <Button size="sm" disabled={result?.ok !== true || diff.length === 0} onClick={apply}>
-            应用 {diff.length > 0 ? `${diff.length} 项` : '建议'}
+            {result?.ok !== true
+              ? '先校验'
+              : diff.length === 0
+                ? '无需应用'
+                : `应用 ${diff.length} 项`}
           </Button>
         </DialogFooter>
       </DialogContent>

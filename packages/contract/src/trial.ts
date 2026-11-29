@@ -146,6 +146,13 @@ export const tmpCleanupDataSchema = z.strictObject({
 });
 export type TmpCleanupData = z.infer<typeof tmpCleanupDataSchema>;
 
+/** `GET /api/tmp`: current temp footprint, so the UI can preview a cleanup. */
+export const tmpUsageDataSchema = z.strictObject({
+  used_bytes: z.number().int().nonnegative(),
+  limit_bytes: z.number().int().nonnegative(),
+});
+export type TmpUsageData = z.infer<typeof tmpUsageDataSchema>;
+
 /** SSE `event: task` payload; `id` is the same `seq`. */
 export const taskEventDataSchema = z.strictObject({
   seq: z.number().int().nonnegative(),

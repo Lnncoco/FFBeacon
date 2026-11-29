@@ -1,6 +1,6 @@
 # @ffbeacon/web
 
-FFBeacon 的网页端：React 19 + Vite + Tailwind 4 + shadcn/Radix 单页应用，浅色为默认主题，深色为可选覆盖。构建产物被复制进 `apps/ffbeacon/embed/` 随单二进制分发，不单独部署。
+FFBeacon 的网页端：React 19 + Vite + Tailwind 4 + shadcn/Radix 单页应用，浅色为默认主题，深色为可选覆盖。构建产物被复制进 `apps/core/embed/` 随单二进制分发，不单独部署。
 
 ## 命令
 

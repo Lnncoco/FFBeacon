@@ -17,6 +17,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
 import {
   ApiError,
   apiFieldIssues,
@@ -26,6 +27,8 @@ import {
   previewTrial,
   toApiError,
 } from '../lib/api';
+import { issueTextOf } from '../lib/fieldIssues';
+import { fetchGuideIndex } from '../lib/guide';
 import {
   describeExpanded,
   draftToInput,
@@ -65,6 +68,7 @@ interface CreateOutcome {
 interface ConfirmSnapshot {
   targets: CreateTarget[];
   params: ParamsInput;
+  metrics: boolean;
   previews: TrialPreviewData[];
 }
 
@@ -89,9 +93,11 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
   const [managerOpen, setManagerOpen] = useState(false);
   const [confirm, setConfirm] = useState<ConfirmSnapshot | null>(null);
   const [autoSuggest, setAutoSuggest] = useState<SuggestData | null>(null);
+  const [autoError, setAutoError] = useState<ApiError | null>(null);
   const [autoName, setAutoName] = useState('');
   const [apiError, setApiError] = useState<ApiError | null>(null);
   const [outcome, setOutcome] = useState<CreateOutcome | null>(null);
+  const [metrics, setMetrics] = useState(false);
   const submitting = useRef(false);
 
   const loadPresets = useCallback(async (): Promise<void> => {
@@ -130,7 +136,7 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     }
     if (media.status === 'batch') {
       return media.items.flatMap((item) =>
-        item.probe.status === 'ready'
+        item.probe.status === 'ready' && item.selected
           ? [{ mediaId: item.probe.data.media_id, name: item.name }]
           : [],
       );
@@ -140,6 +146,8 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
 
   const pending = isProbing(media);
   const busy = phase !== 'idle';
+  // Copy keeps the source frames, so SSIM/PSNR would always read 1.0.
+  const metricsEffective = metrics && draft.mode !== 'copy';
 
   const update = (patch: DraftPatch, keys: string[]): void => {
     setDraft((current) => {
@@ -212,7 +220,7 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     const params = draftToInput(draft);
     try {
       const previews = await previewTargets(snapshot, params);
-      setConfirm({ targets: snapshot, params, previews });
+      setConfirm({ targets: snapshot, params, metrics: metricsEffective, previews });
     } catch (cause) {
       setApiError(toApiError(cause));
     } finally {
@@ -229,6 +237,7 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     setPhase('suggesting');
     setApiError(null);
     setOutcome(null);
+    setAutoError(null);
     setAutoName(single.name);
     try {
       setAutoSuggest(await fetchSuggest({ media_id: single.mediaId }));
@@ -245,11 +254,13 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     }
     submitting.current = true;
     setPhase('creating');
+    setAutoError(null);
     try {
       const result = await createTrial({
         media_id: autoSuggest.media_id,
         auto: true,
         dedupe: true,
+        metrics: metricsEffective,
         created_by: 'user',
       });
       setOutcome({
@@ -260,8 +271,8 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
       setAutoSuggest(null);
       onCreated();
     } catch (cause) {
-      setApiError(toApiError(cause));
-      setAutoSuggest(null);
+      // Keep the sheet open with the error inline; retry reuses the tiers.
+      setAutoError(toApiError(cause));
     } finally {
       setPhase('idle');
       submitting.current = false;
@@ -286,6 +297,7 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
           media_id: target.mediaId,
           params,
           dedupe: true,
+          metrics: confirm.metrics,
           created_by: 'user',
         });
         createdIds.push(...result.tasks.map((task) => task.id));
@@ -319,9 +331,11 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
             : targets.length === 0
               ? media.status === 'empty'
                 ? '先选择源文件'
-                : allFailed
-                  ? '没有可入队的文件'
-                  : '先探测源文件'
+                : hasReadyBatch(media)
+                  ? '未勾选任何文件'
+                  : allFailed
+                    ? '没有可入队的文件'
+                    : '先探测源文件'
               : targets.length > 1
                 ? `预览并创建 ${targets.length} 个任务`
                 : '预览并确认';
@@ -331,9 +345,11 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
       ? '源文件正在探测'
       : `正在探测 ${digest.ready + digest.failed}/${digest.files}`
     : targets.length === 0
-      ? allFailed
-        ? '修正路径或失败原因后重新探测'
-        : null
+      ? hasReadyBatch(media) && !allFailed
+        ? '在上方源文件列表里勾选要处理的文件'
+        : allFailed
+          ? '修正路径或失败原因后重新探测'
+          : null
       : targets.length > 1
         ? `同一套参数应用到 ${targets.length} 个文件`
         : '预览只读；确认后才写入临时目录';
@@ -344,7 +360,7 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_340px]">
       <Panel
         id="params"
-        title="试编码参数"
+        title="② 核对参数"
         description="逐项核对；预览确认后才入队"
         actions={
           <>
@@ -391,6 +407,7 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
             <Button variant="ghost" size="xs" onClick={() => setManagerOpen(true)}>
               管理
             </Button>
+            <GuideLink />
           </>
         }
         bodyClassName="flex flex-col gap-4"
@@ -407,10 +424,16 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
           </div>
         ) : null}
 
-        <ParamsEditor draft={draft} provenance={provenance} issues={issues} onChange={update} />
+        <ParamsEditor
+          draft={draft}
+          provenance={provenance}
+          issues={issues}
+          onChange={update}
+          audioTracks={media.status === 'ready' ? media.data.facts.audio : undefined}
+        />
       </Panel>
 
-      <aside className="min-w-0 space-y-3 xl:sticky xl:top-[76px]">
+      <aside id="confirm" className="min-w-0 scroll-mt-24 space-y-3 xl:sticky xl:top-[76px]">
         {presetError !== null ? (
           <Alert variant="destructive">
             <AlertTitle>预设无法套用</AlertTitle>
@@ -421,13 +444,26 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
 
         <section className="overflow-hidden rounded-xl border bg-card">
           <header className="flex items-center justify-between gap-2 border-b px-4 py-2.5">
-            <h2 className="text-body font-semibold tracking-tight">本次任务</h2>
+            <h2 className="text-body font-semibold tracking-tight">③ 确认与入队</h2>
             <span className="font-mono text-2xs text-muted-foreground">
               {digest.files === 0 ? '未选择源' : `${digest.files} 个文件`}
             </span>
           </header>
 
           <SourceDigestView digest={digest} probing={pending} />
+
+          {digest.flags.some((flag) => flag.startsWith('HDR')) ? (
+            <p className="border-t px-4 py-2.5 text-meta leading-relaxed text-muted-foreground">
+              HDR 源：试编码会自动 tonemap 到 SDR（tonemap=auto）。
+              <button
+                type="button"
+                className="ml-1 text-brand underline-offset-2 hover:underline"
+                onClick={() => window.open('/guide/hdr', '_blank', 'noopener')}
+              >
+                了解色调映射
+              </button>
+            </p>
+          ) : null}
 
           <div className="px-4 py-3">
             {issues.length > 0 ? (
@@ -437,9 +473,31 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
                 </p>
                 <ul className="mt-1 space-y-0.5 text-meta leading-relaxed text-destructive">
                   {issues.slice(0, 3).map((issue) => (
-                    <li key={`${issue.field}:${issue.message}`}>{issue.message}</li>
+                    <li key={`${issue.field}:${issue.message}`}>
+                      <button
+                        type="button"
+                        className="rounded-sm text-left underline-offset-2 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                        title="滚动到参数区并聚焦第一个出错字段"
+                        onClick={() => {
+                          document.getElementById('params')?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'start',
+                          });
+                          requestAnimationFrame(() => {
+                            document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+                          });
+                        }}
+                      >
+                        {issue.message}
+                      </button>
+                    </li>
                   ))}
                 </ul>
+                {issues.length > 3 ? (
+                  <p className="mt-1 text-2xs text-destructive/80">
+                    另有 {issues.length - 3} 处，修正上面的字段后会自动更新
+                  </p>
+                ) : null}
               </div>
             ) : null}
             {summary === null ? (
@@ -462,6 +520,22 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
           </div>
 
           <div className="space-y-2.5 border-t bg-muted/30 px-4 py-3">
+            <div className="flex items-center justify-between gap-3 rounded-lg border bg-card px-3 py-2">
+              <span className="min-w-0">
+                <span className="block text-meta font-medium">测量画质指标</span>
+                <span className="block text-2xs text-muted-foreground">
+                  {draft.mode === 'copy'
+                    ? '直通时画面与原片一致，无需测量'
+                    : '完成后再测 SSIM/PSNR，耗时更长；不测量时只记录体积与码率'}
+                </span>
+              </span>
+              <Switch
+                checked={metricsEffective}
+                onCheckedChange={setMetrics}
+                aria-label="测量画质指标"
+                disabled={busy || draft.mode === 'copy'}
+              />
+            </div>
             <Button
               className="h-10 w-full text-body"
               disabled={targets.length === 0 || pending || busy || issues.length > 0}
@@ -507,6 +581,7 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
           names={confirm.targets.map((target) => target.name)}
           previews={confirm.previews}
           provenance={provenance}
+          metrics={confirm.metrics}
           creating={phase === 'creating'}
           onClose={() => setConfirm(null)}
           onConfirm={() => void create()}
@@ -518,7 +593,11 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
           suggest={autoSuggest}
           name={autoName}
           creating={phase === 'creating'}
-          onClose={() => setAutoSuggest(null)}
+          error={autoError}
+          onClose={() => {
+            setAutoSuggest(null);
+            setAutoError(null);
+          }}
           onConfirm={() => void createAuto()}
         />
       ) : null}
@@ -535,6 +614,10 @@ interface SourceDigest {
   bytes: number | null;
   bytesPartial: boolean;
   flags: string[];
+}
+
+function hasReadyBatch(media: MediaState): boolean {
+  return media.status === 'batch' && media.items.some((item) => item.probe.status === 'ready');
 }
 
 function digestOf(media: MediaState): SourceDigest {
@@ -570,7 +653,13 @@ function digestOf(media: MediaState): SourceDigest {
   let bytes = 0;
   let bytesCount = 0;
   const factsList: MediaFacts[] = [];
+  const chosen = media.items.filter((item) => item.selected);
   for (const item of media.items) {
+    if (item.probe.status === 'error') {
+      failed += 1;
+    }
+  }
+  for (const item of chosen) {
     if (item.probe.status === 'ready') {
       ready += 1;
       factsList.push(item.probe.data.facts);
@@ -578,8 +667,6 @@ function digestOf(media: MediaState): SourceDigest {
         durationMs += item.probe.data.facts.duration_ms;
         durationCount += 1;
       }
-    } else if (item.probe.status === 'error') {
-      failed += 1;
     }
     if (item.size !== null) {
       bytes += item.size;
@@ -587,13 +674,13 @@ function digestOf(media: MediaState): SourceDigest {
     }
   }
   return {
-    files: media.items.length,
+    files: chosen.length,
     ready,
     failed,
     durationMs: durationCount > 0 ? durationMs : null,
-    durationPartial: durationCount < media.items.length,
+    durationPartial: durationCount < chosen.length,
     bytes: bytesCount > 0 ? bytes : null,
-    bytesPartial: bytesCount < media.items.length,
+    bytesPartial: bytesCount < chosen.length,
     flags: flagsOf(factsList),
   };
 }
@@ -711,10 +798,10 @@ function ErrorBlock({ error }: { error: ApiError }) {
       <AlertTitle>{error.message}</AlertTitle>
       <AlertDescription>{error.hint}</AlertDescription>
       {fields.length > 0 ? (
-        <ul className="mt-1 space-y-0.5 font-mono text-meta leading-relaxed">
+        <ul className="mt-1 space-y-0.5 text-meta leading-relaxed">
           {fields.map((issue) => (
-            <li key={`${issue.field}:${issue.reason}`}>
-              {issue.field}: {issue.reason}
+            <li key={`${issue.field}:${issue.reason}`} title={`${issue.field}: ${issue.reason}`}>
+              {issueTextOf(issue)}
             </li>
           ))}
         </ul>
@@ -765,4 +852,33 @@ function CreatedBlock({ outcome }: { outcome: CreateOutcome }) {
 function fileNameOf(path: string): string {
   const parts = path.split(/[\\/]/);
   return parts[parts.length - 1] ?? path;
+}
+
+/** Visible only when the build shipped the guide slices (docs/design.md §7). */
+function GuideLink() {
+  const [available, setAvailable] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void fetchGuideIndex().then((sections) => {
+      if (live) {
+        setAvailable(sections !== null);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, []);
+  if (!available) {
+    return null;
+  }
+  return (
+    <Button
+      variant="ghost"
+      size="xs"
+      title="查看随应用分发的 FFmpeg 指南（新标签页打开，不打断当前参数）"
+      onClick={() => window.open('/guide', '_blank', 'noopener')}
+    >
+      指南
+    </Button>
+  );
 }

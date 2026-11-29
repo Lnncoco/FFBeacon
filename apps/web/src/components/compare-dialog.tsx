@@ -208,7 +208,7 @@ export function CompareDialog({
           </p>
           <h1
             id="compare-title"
-            className="mt-1 truncate text-lg font-semibold tracking-tight text-foreground"
+            className="mt-1 truncate text-page font-semibold tracking-tight text-foreground"
           >
             {sourceName ?? '同源试编码'}
           </h1>
@@ -509,8 +509,17 @@ function ColumnHeader({
       </div>
       <p className="mt-1 truncate font-mono text-2xs text-muted-foreground" title={column.id}>
         …{column.id.slice(-6)}
-        {current ? <span className="ml-1.5 font-sans">当前</span> : null}
+        {current ? (
+          <span className="ml-1.5 rounded-full border border-brand/35 bg-brand/10 px-1.5 font-sans text-2xs text-brand">
+            当前
+          </span>
+        ) : null}
       </p>
+      {column.paramsLabel === null ? null : (
+        <p className="mt-0.5 truncate text-2xs text-muted-foreground" title={column.paramsLabel}>
+          {column.paramsLabel}
+        </p>
+      )}
 
       {column.status === 'running' ? (
         <div className="mt-2">

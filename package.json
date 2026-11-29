@@ -10,12 +10,13 @@
   "scripts": {
     "dev": "bun run scripts/dev.ts",
     "dev:web": "bun run --cwd apps/web dev",
-    "dev:server": "bun run --cwd apps/ffbeacon dev",
+    "dev:server": "bun run --cwd apps/core dev",
     "build:web": "bun run --cwd apps/web build && bun run scripts/copy-web.ts && bun run scripts/generate-guide.ts",
-    "build:exe": "bun run build:web && bun run --cwd apps/ffbeacon build",
-    "start": "bun run --cwd apps/ffbeacon start",
+    "build:exe": "bun run build:web && bun run --cwd apps/core build",
+    "smoke": "bun run scripts/smoke.ts",
+    "start": "bun run --cwd apps/core start",
     "test": "bun test",
-    "typecheck": "tsc -p packages/contract/tsconfig.json --noEmit && tsc -p packages/ffmpeg/tsconfig.json --noEmit && tsc -p apps/ffbeacon/tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit",
+    "typecheck": "tsc -p packages/contract/tsconfig.json --noEmit && tsc -p packages/ffmpeg/tsconfig.json --noEmit && tsc -p apps/core/tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit",
     "lint": "biome check .",
     "format": "biome format --write ."
   },
