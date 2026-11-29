@@ -1,13 +1,6 @@
-import type {
-  TaskDetail,
-  TaskStatus,
-  TaskSummary,
-  VerifyCheck,
-  VerifyData,
-} from '@ffbeacon/contract';
+import type { TaskDetail, TaskStatus, VerifyCheck } from '@ffbeacon/contract';
 import { formatTaskBuild, taskBuildsDiffer } from '@ffbeacon/contract';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -27,19 +20,18 @@ import {
   type ApiError,
   confirmTask,
   createRender,
-  fetchTask,
-  fetchTaskLog,
-  listTasksByGroup,
-  pinTask,
   rejectTask,
   taskFileUrl,
   taskThumbnailUrl,
   toApiError,
-  verifyTask,
 } from '../lib/api';
 import { formatBytes } from '../lib/format';
 import { filterKeyLines } from '../lib/taskLog';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
+import { useTaskGroup } from '../lib/useTaskGroup';
+import { useTaskPin } from '../lib/useTaskPin';
+import { useTaskVerify } from '../lib/useTaskVerify';
+import { useTaskWatch } from '../lib/useTaskWatch';
 import { Dot, Field, Panel, Pill } from './layout';
 
 interface TaskDialogProps {
@@ -53,7 +45,7 @@ interface TaskDialogProps {
   cancelling: boolean;
 }
 
-const LOG_LIMIT_LINES = 2000;
+const _LOG_LIMIT_LINES = 2000;
 const STATUS_SHORT: Record<TaskStatus, string> = {
   draft: '草稿',
   rejected: '驳回',
@@ -82,10 +74,8 @@ export function TaskDialog({
   onCompare,
   cancelling,
 }: TaskDialogProps) {
-  const [detail, setDetail] = useState<TaskDetail | null>(null);
-  const [lines, setLines] = useState<string[]>([]);
+  const { detail, lines, error, refreshDetail } = useTaskWatch(taskId);
   const [logMode, setLogMode] = useState<'key' | 'all'>('key');
-  const [error, setError] = useState<ApiError | null>(null);
   const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
   /** The output path whose `<video>` failed; a new output gets a fresh try. */
   const [failedPreviewKey, setFailedPreviewKey] = useState<string | null>(null);
@@ -98,12 +88,18 @@ export function TaskDialog({
   const [noteInvalid, setNoteInvalid] = useState(false);
   const [reviewPhase, setReviewPhase] = useState<ReviewPhase>('idle');
   const [reviewError, setReviewError] = useState<ApiError | null>(null);
-  const [groupTasks, setGroupTasks] = useState<TaskSummary[]>([]);
-  const [verify, setVerify] = useState<VerifyData | null>(null);
-  const [verifyError, setVerifyError] = useState<ApiError | null>(null);
-  const [verifying, setVerifying] = useState(false);
-  const [pinBusy, setPinBusy] = useState(false);
-  const cursorRef = useRef<string | null>(null);
+  const groupId = detail?.summary.group_id ?? null;
+  const groupTasks = useTaskGroup(groupId);
+  const { verify, verifyError, verifying, runVerify } = useTaskVerify(taskId);
+  const summary = detail?.summary ?? null;
+  const reloadDetail = async (): Promise<void> => {
+    try {
+      await refreshDetail();
+    } catch (cause) {
+      setReviewError(toApiError(cause));
+    }
+  };
+  const { pinBusy, togglePin } = useTaskPin(taskId, summary, reloadDetail, onMutated);
   const logRef = useRef<HTMLPreElement | null>(null);
   const pinnedRef = useRef(true);
   const copyTimer = useRef<number | undefined>(undefined);
@@ -129,55 +125,6 @@ export function TaskDialog({
     }
   }, [detail, outputTouched]);
 
-  useEffect(() => {
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    cursorRef.current = null;
-    setLines([]);
-    setDetail(null);
-    setError(null);
-
-    const tick = async (): Promise<void> => {
-      try {
-        const next = await fetchTask(taskId);
-        const log = await fetchTaskLog(
-          taskId,
-          cursorRef.current === null ? { tail: 200 } : { cursor: cursorRef.current },
-        );
-        if (stopped) {
-          return;
-        }
-        cursorRef.current = log.cursor;
-        setDetail(next);
-        setError(null);
-        if (log.lines.length > 0) {
-          setLines((previous) => [...previous, ...log.lines].slice(-LOG_LIMIT_LINES));
-        }
-        if (!next.summary.terminal || !log.eof) {
-          timer = setTimeout(tick, next.summary.status === 'running' ? 1000 : 2500);
-        }
-      } catch (cause) {
-        if (!stopped) {
-          const failure = toApiError(cause);
-          setError(failure);
-          // A missing task will never come back; stop polling instead of
-          // spinning on a permanent 404.
-          if (failure.code !== 'task_not_found') {
-            timer = setTimeout(tick, 3000);
-          }
-        }
-      }
-    };
-
-    void tick();
-    return () => {
-      stopped = true;
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-    };
-  }, [taskId]);
-
   const visibleLines = useMemo(
     () => (logMode === 'key' ? filterKeyLines(lines) : lines),
     [lines, logMode],
@@ -196,37 +143,6 @@ export function TaskDialog({
   // Page-level detail view: Escape would discard typed review input, so the
   // route is left through the explicit 返回 actions only.
 
-  // Comparison rows are one snapshot per group; the live row below is merged
-  // from `detail`, and opening another row remounts the dialog.
-  const groupId = detail?.summary.group_id ?? null;
-  useEffect(() => {
-    setGroupTasks([]);
-    if (groupId === null) {
-      return;
-    }
-    let stopped = false;
-    void listTasksByGroup(groupId)
-      .then((page) => {
-        if (!stopped) {
-          // The API window is ordered by seq, which moves when a row updates;
-          // the group list follows creation order so refresh never reorders it.
-          setGroupTasks(
-            [...page.tasks].sort(
-              (left, right) =>
-                left.created_at.localeCompare(right.created_at) || left.id.localeCompare(right.id),
-            ),
-          );
-        }
-      })
-      .catch(() => {
-        // Comparison is best-effort; the rest of the dialog still works.
-      });
-    return () => {
-      stopped = true;
-    };
-  }, [groupId]);
-
-  const summary = detail?.summary ?? null;
   const isRenderDraft = summary?.kind === 'render' && summary.status === 'draft';
   const isDoneTrial = summary?.kind === 'trial' && summary.status === 'done';
   const metrics = detail?.metrics ?? null;
@@ -265,17 +181,6 @@ export function TaskDialog({
       window.clearTimeout(copyTimer.current);
     }
     copyTimer.current = window.setTimeout(() => setCopyState('idle'), 1500);
-  };
-
-  /** Applies a review mutation's result without resetting the merged log. */
-  const reloadDetail = async (): Promise<void> => {
-    try {
-      const next = await fetchTask(taskId);
-      setDetail(next);
-      setError(null);
-    } catch (cause) {
-      setReviewError(toApiError(cause));
-    }
   };
 
   const confirmDraft = async (): Promise<void> => {
@@ -339,30 +244,6 @@ export function TaskDialog({
     }
   };
 
-  const runVerify = async (): Promise<void> => {
-    if (verifying) {
-      return;
-    }
-    setVerifying(true);
-    setVerifyError(null);
-    try {
-      const result = await verifyTask(taskId);
-      setVerify(result);
-      const untested = result.checks.filter((check) => check.severity === 'not_applicable').length;
-      toast.success(
-        !result.passed
-          ? '校验完成，有未通过项'
-          : untested > 0
-            ? `校验通过，${untested} 项未测`
-            : '校验通过',
-      );
-    } catch (cause) {
-      setVerifyError(toApiError(cause));
-    } finally {
-      setVerifying(false);
-    }
-  };
-
   const deriveRender = async (): Promise<void> => {
     if (reviewing) {
       return;
@@ -377,25 +258,6 @@ export function TaskDialog({
       setReviewError(toApiError(cause));
     } finally {
       setReviewPhase('idle');
-    }
-  };
-
-  /** Manual pin toggle (spec §6.5): a pinned artifact survives retention sweeps. */
-  const togglePin = async (): Promise<void> => {
-    if (summary === null || pinBusy) {
-      return;
-    }
-    setPinBusy(true);
-    try {
-      await pinTask(taskId, !summary.pinned);
-      await reloadDetail();
-      onMutated();
-      toast.success(summary.pinned ? '已取消固定' : '已固定产物，清理时保留');
-    } catch (cause) {
-      const failure = toApiError(cause);
-      toast.error(`${failure.message} ${failure.hint}`);
-    } finally {
-      setPinBusy(false);
     }
   };
 
