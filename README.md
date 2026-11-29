@@ -55,6 +55,7 @@ bun run smoke               # exe 冒烟；--dev / --no-ffmpeg / --sample <file>
 - [docs/spec.md](docs/spec.md) — 唯一规范契约
 - [docs/ffmpeg.md](docs/ffmpeg.md) — FFmpeg 机制
 - [docs/plan.md](docs/plan.md) — 实现状态与路线
+- [docs/development.md](docs/development.md) — 开发指南（放置、验证、架构升级判据）
 
 ## 技术栈
 
