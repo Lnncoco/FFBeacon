@@ -2,7 +2,7 @@
 
 本文只回答"现在做到哪、下一步做什么"。目标行为以 [`spec.md`](spec.md) 为准；两者冲突时先改 spec 再改这里。代码布局见 [`design.md`](design.md)。
 
-## 1. 当前状态（2026-11-28，M2 + M3 完成后）
+## 1. 当前状态（2026-11-29，M2–M9 完成后）
 
 已实现的是一条完整的试编码与交付闭环：
 
@@ -19,8 +19,8 @@ serve → 界面/CLI 拖入源 → probe → suggest 三档 或 显式参数/pre
 | suggest / trial --auto  | 完成 | 三档候选与预估（质量/目标体积）；去重键含 suggest 版本                                                                                        |
 | inspect / guide         | 完成 | 只读深视图；guide 由 ffmpeg.md 生成并随构建嵌入                                                                                               |
 | trial                   | 完成 | 显式参数、preset、--auto、去重、组、并发槽位、--metrics                                                                                       |
-| 参数契约 v2             | 完成 | tonemap、target_size_mb、advanced 白名单；契约版本 2                                                                                          |
-| 直通复制                | 完成 | `video.mode=copy`；契约 4 / 编译器 4；新建页默认直通（2026-11-29）                                                                            |
+| 参数契约 v4             | 完成 | copy、音频 channels/sample_rate/track、tonemap、target_size_mb、advanced 白名单；契约 4 / 编译器 4                                            |
+| 直通复制                | 完成 | `video.mode=copy`，不重编码；新建页默认直通（2026-11-29）                                                                                     |
 | 内置预设扩充            | 完成 | 10 个种子预设（平台/教程/归档/省体积/直通）；启动补齐并刷新                                                                                   |
 | HDR tonemap             | 完成 | auto/bt2390/hable/none；滤镜缺失 → filter_missing                                                                                             |
 | 目标体积两遍            | 完成 | 码率推导、两遍执行、target_missed 判定                                                                                                        |
@@ -38,7 +38,7 @@ serve → 界面/CLI 拖入源 → probe → suggest 三档 或 显式参数/pre
 | SSE / 日志分页          | 完成 | snapshot + 增量                                                                                                                               |
 | 界面（M4）              | 完成 | 场景式新建、History 路由、密集批表、浅色默认、自动三档入口                                                                                    |
 | UI 暴露收口             | 完成 | M7：目标体积/指标入口、参数摘要、guide/doctor 入口、文案修正（2026-11-29）                                                                    |
-| 单二进制                | 完成 | build:exe；web 与 guide 嵌入；exe 冒烟通过（/、/guide、contract 3）                                                                           |
+| 单二进制                | 完成 | build:exe；web 与 guide 嵌入；exe 冒烟通过（/、/guide、contract 4）                                                                           |
 | 探测与缓存              | 完成 | 采样指纹；旧指纹只重算哈希不重跑 ffprobe；UNC 60s 超时；批次并发 6                                                                            |
 | 目录与批量排序          | 完成 | `Intl.Collator`：数字感知 + 中文拼音序，目录优先；不绑定具体目录                                                                              |
 | 代码去债（职责/数据流） | 完成 | 勾选解耦、重复合并、死代码清理、页面/选择器拆分、TaskDialog hooks、CLI 分层、参数校验单源；runner 经复查保持组合根（策略已在 metrics/ffmpeg） |
@@ -112,7 +112,7 @@ M2 的测试：编译器纯函数快照（含 HDR/奇数/两遍）、参数契�
 | 4   | 闸门                | MCP 只能建草稿；确认端点仅 cookie；工具描述不承担强制                                                          |
 | 5   | 无 AI 基线          | 不装任何客户端也完成 M2–M4 的全部路径                                                                          |
 
-MCP 的前提是 M2 的参数与事实稳定；在 M2 完成前不写适配器，避免 schema 返工。
+MCP 建立在 M2 稳定契约之上；按此顺序完成，未出现 schema 返工。
 
 ### M6：分发
 
@@ -137,7 +137,7 @@ MCP 的前提是 M2 的参数与事实稳定；在 M2 完成前不写适配器�
 | 6   | doctor 入口          | 设置 FFmpeg 组"检测本机能力"；probe 失败提示带跳转；三态卡片               | `settings-dialog`、`source-panel`    |
 | 7   | 理由中文化           | suggest `reason_code` 受控枚举；界面映射中文，英文原文留 title             | contract、`suggest.ts`、弹窗         |
 | 8   | AI 建议示例          | "插入示例 / 复制当前参数"按钮；字段错误 reason 映射中文                    | `ai-import-dialog`                   |
-| 9   | 清理文案一致         | 两个范围说明补"固定产物始终保留"；可选影响预览（N 个文件 · X MB）          | `cleanup-dialog`                     |
+| 9   | 清理文案一致         | 两个范围说明补"固定产物始终保留"；清理前显示当前占用与上限                 | `cleanup-dialog`                     |
 | 10  | HDR 提示             | 选中 HDR 源时提示将自动 tonemap，链接到 ffmpeg.md §4                       | `trial-form`                         |
 | 11  | 杂项                 | "应用 {n} 项"空标签、对照"当前"徽标、空状态入口收敛、编译构建字段折叠      | 各组件                               |
 
@@ -163,7 +163,7 @@ M7 测试：`params_label` 生成快照（三种压缩方式 + 直通）、`reas
 | 2   | 新建页步骤感     | 选源→参数→确认分段清楚；默认直通+预设；高级项折叠；错误就地         |
 | 3   | 全站排版与空状态 | 字阶/间距/等宽使用统一；空状态给可执行入口；390/768/1440 无横向滚动 |
 
-M9 依赖功能稳定（M7/M8 已定），可与 M5/M8#3 并行。
+M9 与 M7/M8 同轮完成；此节的依赖关系仅说明当时的顺序依据。
 
 ## 3. 顺序与依赖
 
@@ -173,20 +173,23 @@ M2（参数/事实）
   ├── M4（界面依赖 M2/M3 的字段）
   └── M5（MCP schema 依赖稳定契约）
 M6 可并行，但发布卡在 M2 + M4
-M7（界面收口）依赖已完成的契约能力，可立即动工
-M8 依赖 M7 的 doctor/guide 入口；更名（M8#1）先行，其余可并行
+M7（界面收口）依赖契约能力（已完成）
+M8 依赖 M7 的 doctor/guide 入口；更名（M8#1）先行，其余并行推进（已完成）
 ```
 
-- M2 内部先做 1–4（参数、HDR），再做 5–7（体积、重算、产物），最后 8–12（迁移、pid、metrics、pin）。
+- M2 的执行顺序：先 1–4（参数、HDR），再 5–7（体积、重算、产物），最后 8–12（迁移、pid、metrics、pin）；均已落地。
 - 每个工作项合入前必须有对应契约测试；没有测试的字段不进 `schema` 输出。
 
 ## 4. 数据库迁移
 
-| 版本 | 变更                                                                                      |
-| ---- | ----------------------------------------------------------------------------------------- |
-| v4   | `attempt`、`run_meta_json`（现状）                                                        |
-| v5   | `pinned`、`output_media_id`、`derived_params_hash`、`child_pid`（可并入 `run_meta_json`） |
-| v5   | 删除 `attempt` 的语义；列可保留但不再读写（SQLite 不支持安全删列）                        |
+当前 `DB_SCHEMA_VERSION = 5`。各版本只做加列/加表，不重建、不搬数据。
+
+| 版本 | 变更                                                                     |
+| ---- | ------------------------------------------------------------------------ |
+| v1–2 | `meta` / `media` / `tasks` 基础表                                        |
+| v3   | `presets` 表（内置预设可读，界面可增删改）                               |
+| v4   | `tasks.run_meta_json`（执行构建、开始时间、child_pid）                   |
+| v5   | `tasks.derived_params_hash` / `output_media_id` / `pinned`；`media.kind` |
 
 规则：
 
@@ -195,15 +198,17 @@ M8 依赖 M7 的 doctor/guide 入口；更名（M8#1）先行，其余可并行
 - 新库直接建到当前版本；旧库逐列补齐。
 - schema 高于本构建 → 拒绝启动（现状已实现），提示使用新构建或新数据目录。
 
-## 5. 参数契约迁移
+## 5. 参数契约版本与旧行
 
-| 旧行为                | 新行为                                   | 旧行处理                 |
-| --------------------- | ---------------------------------------- | ------------------------ |
-| 无 `tonemap`          | 默认 `auto`；HDR 源自动转 SDR            | 读取时补默认，不改哈希   |
-| 无 `target_size_mb`   | 缺省即 CRF 路径                          | 不变                     |
-| HDR 源直接拒绝        | 默认转色调；`none` 才显式透传            | 旧任务保持原结果，不重跑 |
-| from-trial 沿用原哈希 | 重算 + `derived_params_hash`             | 旧 render 不回填         |
-| 失败 boot retry       | 不自动重试，重启即 `failed(interrupted)` | 旧 `attempt > 1` 仅展示  |
+当前 `PARAMS_CONTRACT = 4`。
+
+| 版本 | 新增                                         | 旧行处理                             |
+| ---- | -------------------------------------------- | ------------------------------------ |
+| v2   | `video.tonemap`、`target_size_mb`            | 读取时补默认，不重算历史哈希         |
+| v3   | `video.mode`（直通复制）                     | 旧行按 encode 解释                   |
+| v4   | `audio.channels` / `sample_rate` / `track`   | 旧行按 stereo / 跟随源 / 第 1 条解释 |
+| —    | from-trial 重算 + `derived_params_hash` 审计 | 旧 render 不回填                     |
+| —    | 不自动重试，重启残留 → `failed(interrupted)` | 旧任务保持原结果，不重跑             |
 
 ## 6. 风险
 
@@ -212,7 +217,6 @@ M8 依赖 M7 的 doctor/guide 入口；更名（M8#1）先行，其余可并行
 | HDR 滤镜在某些构建缺失          | doctor 报 `zscale`/`tonemap` missing | 明确报错 + `tonemap:none` 逃生；不静默降级                              |
 | 两遍在硬件编码器上收益不稳      | 目标偏差常超 5%                      | 硬件编码器默认单遍；目标体积仅软件编码器两遍                            |
 | from-trial 重算使旧草稿哈希失效 | 确认时 `params_changed` 增多         | 草稿详情提示"参数契约已更新"，一键重建                                  |
-| 删 `attempt` 语义影响旧界面     | 旧前端仍显示重试次数                 | 界面同批更新；不保留兼容层                                              |
 | MCP SDK 在 Bun 上不稳           | tools/call 超时、流中断              | 手写 JSON-RPC 适配层；工具面不变                                        |
 | ffmpeg 官方源国内可达性差       | 一键获取下载失败或极慢               | 主源 + 备用镜像竞速探测（Range 0-0）；失败保留 BYO 指引，不阻塞其余功能 |
 | 单二进制体积                    | 发布包过大                           | 已知约 112 MB，本地工具可接受；不引入 Electron                          |
@@ -224,7 +228,7 @@ M8 依赖 M7 的 doctor/guide 入口；更名（M8#1）先行，其余可并行
 - 不做自动重试与断点续编；失败即失败，重跑由人决定。
 - 不做 VMAF（V1）；SSIM/PSNR 足够做试编码对比。
 - 不做媒体库、标签、收藏等资产管理。
-- 不做 Tauri/Electron 壳；窗口用浏览器 app 模式（M8），控制台窗口保留。
+- 不做 Tauri/Electron 壳；窗口用浏览器 app 模式（已实现），控制台窗口保留。
 - 不做历史文档层：git 即历史，文档只有当前真相。
 
 ## 8. 完成定义

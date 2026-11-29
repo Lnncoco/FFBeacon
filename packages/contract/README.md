@@ -12,8 +12,9 @@
 
 按域分文件，经 `src/index.ts` 汇总出口：
 
-- `params` — 参数契约（`PARAMS_CONTRACT = 2`：tonemap、target_size_mb、advanced 白名单、expandParams 展开）
-- `trial` / `suggest`（`SUGGEST_VERSION = 1`）/ `render` / `verify` / `tasks` / `media` / `inspect` / `presets` / `settings` / `config` / `doctor` — 各域的请求与数据 schema
+- `params` — 参数契约（`PARAMS_CONTRACT = 4`：copy、音频 channels/sample_rate/track、tonemap、target_size_mb、advanced 白名单、expandParams 展开）
+- `trial` / `suggest`（`SUGGEST_VERSION = 2`，`reason_code` 受控枚举）/ `render` / `verify` / `tasks`（含 `params_label` 与 build 标识helpers）/ `media` / `inspect` / `presets` / `settings` / `config` / `doctor` / `ffmpeg-install` — 各域的请求与数据 schema
+- `mcp` — MCP 工具注册表（与 CLI `COMMAND_SPECS` 防漂移测试）
 - `command` / `wait` — CLI 子命令与轮询查询
 - `envelope` / `error` — 统一响应信封 `{ ok, data, warnings }` 与错误 `{ code, message, hint, details }`
 - `schema` — 公共标量（路径、哈希、枚举等）
@@ -22,4 +23,4 @@
 ## 约定
 
 - 改参数 schema 必须同步 `PARAMS_CONTRACT`，并核对 `COMPILER_VERSION`（packages/ffmpeg）与 `SUGGEST_VERSION` 的去重语义
-- 错误 `details.fields`（`{ field, reason }[]`）是字段级校验的统一载体，UI 与 CLI 都按它渲染
+- 错误 `details.fields`（`{ field, reason, limit? }[]`）是字段级校验的统一载体；`limit` 仅用于边界错误，供界面显示具体数值

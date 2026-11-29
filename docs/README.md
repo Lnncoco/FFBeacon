@@ -25,7 +25,7 @@ AI 与人类共用的本地 FFmpeg 控制塔。AI 通过 JSON CLI 探测源、�
 - **调用 CLI / 写客户端**：`spec.md` §1、§5、§7。
 - **实现服务端**：`spec.md` 全文 → `design.md` §5 代码布局。
 - **排查编码结果**：`ffmpeg.md` → `spec.md` §6。
-- **看进度 / 决定下一步**：`plan.md`。
+- **看进度 / 决定下一步**：`plan.md` §1 + 根目录 `STATE.md`（每次交接重写）。
 
 ## 术语
 

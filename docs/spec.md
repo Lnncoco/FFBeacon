@@ -375,7 +375,7 @@ media.fingerprint_sha256
   "compiled": {"encoder":"libx264","quality_option":"-crf","quality_value":23,
                 "speed_option":"-preset","speed_value":"medium",
                 "derived_flags":[], "advanced_flags":[],
-                "compiler_version":3, "ffmpeg_path":"...",
+                "compiler_version":4, "ffmpeg_path":"...",
                 "ffmpeg_version":"...", "capability_digest":"..."},
   "argv": ["-hide_banner","-y","..."],
   "metrics": {"output_bytes":0,"bitrate_kbps":0,"ssim":null,"psnr":null,

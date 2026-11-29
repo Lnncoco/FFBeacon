@@ -4,7 +4,7 @@
 
 ## 状态
 
-试编码与交付闭环已可用：单二进制、Hono 服务、SQLite、probe / doctor / trial / render / confirm / verify / raw，以及网页队列、对比与日志。已接入：`inspect`、`guide`、`suggest`（界面“自动三档”与 `trial --auto`）、HDR tonemap、目标体积两遍、from-trial 重算、产物事实入库、pin、`--metrics`；界面收口（M7）：参数摘要 `params_label`、`reason_code` 中文化、guide/doctor 入口、三档创建失败保上下文；直通复制（`video.mode=copy`，新建页默认，不重编码）与 10 个内置预设；ffmpeg 一键获取（源+镜像探测、sha256 校验、原子落盘，免重启生效）；无 web 降级与 Edge/Chrome app 模式窗口；参数契约 v4；MCP（`/mcp` Streamable HTTP，Bearer token，工具与 CLI 同名）。能力清单以 [docs/plan.md](docs/plan.md) 为准。
+试编码与交付闭环已可用：单二进制、Hono 服务、SQLite、probe / doctor / trial / render / confirm / verify / raw，以及网页队列、对比与日志。已接入：`inspect`、`guide`、`suggest`（界面“自动三档”与 `trial --auto`）、HDR tonemap、目标体积两遍、from-trial 重算、产物事实入库、pin、`--metrics`；界面收口（M7）：参数摘要 `params_label`、`reason_code` 中文化、guide/doctor 入口、三档创建失败保上下文；直通复制（`video.mode=copy`，新建页默认，不重编码）与 10 个内置预设；ffmpeg 一键获取（源+镜像探测、sha256 校验、原子落盘，免重启生效）；无 web 降级与 Edge/Chrome app 模式窗口；参数契约 v4（含音频声道/采样率/音轨）；批量勾选与选择器快捷目录；MCP（`/mcp` Streamable HTTP，Bearer token，工具与 CLI 同名）。能力清单以 [docs/plan.md](docs/plan.md) 为准。
 
 ## 它做什么
 
@@ -36,6 +36,16 @@ ffbeacon render --from-trial <id> --output "D:\out.mp4" --json
 ## 运行形态
 
 发布物是一个自带 Bun 运行时的 `ffbeacon.exe`（约 112 MB），双击即启动服务并打开窗口。ffmpeg 外置：缺失时由 `doctor` 明确列出，可在设置里一键获取（官方源 + 镜像探测、校验后原子落盘，立即生效），也可自行放置（BYO 优先）。不需要安装 Bun 或 Node。
+
+## 开发与验证
+
+```bash
+bun install
+bun run dev                 # core + web（Vite）
+bun run typecheck && bun test
+bun run build:exe           # 单二进制（含 web 与 guide）
+bun run smoke               # exe 冒烟；--dev / --no-ffmpeg / --sample <file>
+```
 
 ## 文档
 

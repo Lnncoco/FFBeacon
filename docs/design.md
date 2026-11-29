@@ -94,11 +94,15 @@ apps/
       main.ts                  # 进程入口：argv → serve/CLI，统一错误与退出码
       stdio.ts                 # 终端输出原语（stdout JSON、stderr 日志），CLI 与 serve 共用
       cli/
-        actions.ts             # 每条命令的实现：调 HTTP、组装输出
+        actions.ts             # 每条命令：解析入参、调 HTTP、决定退出码
+        print.ts               # 纯文本渲染（只接收 contract 数据）
+        format.ts              # 无 IO 格式化（时长/体积/码率/进度）
         commander.ts           # 从 CommandSpec 生成 commander 程序
         client.ts              # 服务发现：候选目录、server.json、探活
         request.ts             # 单次带鉴权的 JSON 调用
         wait.ts                # wait 轮询循环
+      mcp/
+        server.ts              # Streamable HTTP、工具注册、会话与审计
       server/
         app.ts                 # Hono 装配、中间件、鉴权闸门、统一错误出口
         serve.ts               # 进程生命周期：配置→锁→端口→db→runner→恢复→开窗口
@@ -117,21 +121,23 @@ apps/
         fs-json.ts             # 原子写 JSON
         build.ts               # version/commit/boot_id 构建标识
         hash.ts                # 源文件采样指纹
+        file-size.ts           # 文件大小读取（含正数要求）
         ffmpeg-path.ts         # ffmpeg/ffprobe 路径解析与版本
         ffprobe-run.ts         # 运行 ffprobe 并取 JSON
         process.ts             # 子进程执行、stderr 尾部、超时
-        routes/                # 端点薄层：解析入参 → service → 序列化
-        service/               # 业务判断唯一所在地
+        routes/                # 端点薄层：解析入参 → service → 序列化（含 ffmpeg-install）
+        service/               # 业务判断唯一所在地（runner 之外的测量/校验、ffmpeg 安装）
         repo/                  # SQL 与行映射，唯一写库处
     embed/                     # 构建生成的前端资源，不入库
   web/                         # React + Vite；只依赖 contract
     src/
       main.tsx                 # 挂载
-      App.tsx                  # 页面壳与状态组合
-      components/              # 功能组件（队列、详情、新建、比较、设置、预设）
+      App.tsx                  # 路由壳、共享状态与 SSE
+      components/              # 页面与功能组件（new-view、task-dialog、source-picker、app-feedback…）
         ui/                    # shadcn 原子组件
-        layout.tsx             # 自研布局原语（Panel/Pill/Dot）
-      lib/                     # api、hooks、路由、纯逻辑
+        layout.tsx             # 自研布局原语（Panel/Pill/Dot/EmptyState）
+      lib/                     # api、路由、纯逻辑与数据 hooks
+                               #（sourceSelection、useTaskWatch/Group/Verify/Pin、paramsSummary、mediaSummary、format）
 packages/
   contract/                    # 纯 Zod/类型：参数、task、API、事件、错误、命令、配置
   ffmpeg/                      # 纯函数：capabilities、compiler、probe、progress

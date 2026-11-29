@@ -151,6 +151,14 @@ VP9 另按档设 `-deadline`：`fastest` 用 `realtime`，`slowest` 用 `best`�
 | 源为 4:2:2 / 4:4:4       | 默认降 4:2:0；显式 `pix_fmt` 才保留 |
 | 编码器不支持目标格式     | 降级并记 `bit_depth_reduced`        |
 
+### 5.6 直通复制与音频选项
+
+- `video.mode=copy`：视频流原样复制（`-c:v copy`），不生成任何视频滤镜；缩放、帧率、像素格式与 tonemap 均不适用；容器兼容按**源视频编码**判断。
+- `audio.channels`：`source` 不传 `-ac`（保持源布局），`mono` → `-ac 1`，`stereo` → `-ac 2`。
+- `audio.sample_rate`：非空时传 `-ar <Hz>`，null 跟随源。
+- `audio.track`：0-based 音轨索引，映射为 `-map 0:a:<N>`；默认第一条。只保留选中轨，其余丢弃并记 `audio_tracks_dropped`。
+- 音频直通（`mode=copy`）只受容器兼容列表约束；`channels/sample_rate` 仅重编码时有效。
+
 ## 6. 目标体积（两遍）
 
 ### 6.1 计算
