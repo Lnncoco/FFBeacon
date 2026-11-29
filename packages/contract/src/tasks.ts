@@ -73,6 +73,22 @@ export const taskBuildSchema = z.strictObject({
 });
 export type TaskBuild = z.infer<typeof taskBuildSchema>;
 
+/** One spelling of build identity for CLI, UI and logs. */
+export function formatTaskBuild(build: TaskBuild): string {
+  const commit = build.commit ? `+${build.commit.slice(0, 7)}` : '';
+  const boot = build.boot_id ? ` · boot ${build.boot_id.slice(0, 8)}` : '';
+  return `${build.version}${commit}${boot}`;
+}
+
+/** True when the compiler and the runner came from different builds. */
+export function taskBuildsDiffer(created: TaskBuild | null, runner: TaskBuild | null): boolean {
+  return (
+    created !== null &&
+    runner !== null &&
+    (created.version !== runner.version || created.commit !== runner.commit)
+  );
+}
+
 export interface TaskDerivedState {
   terminal: boolean;
   next_action: TaskNextAction | null;

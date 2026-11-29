@@ -11,6 +11,7 @@ import {
 } from '@ffbeacon/contract';
 import { createProgressTracker } from '@ffbeacon/ffmpeg';
 import { currentBuild } from './build';
+import { fileSizeOf } from './file-size';
 import { partialOutputPath, removePartialOutput } from './paths';
 import { killProcessTree } from './process';
 import { getMediaById } from './repo/media';
@@ -530,7 +531,7 @@ export function createTaskRunner(options: RunnerOptions): TaskRunner {
       removePasslogFiles(passlogPrefix);
     }
 
-    const bytes = fileSize(runOutputPath);
+    const bytes = runOutputPath === null ? null : fileSizeOf(runOutputPath);
     if (bytes === null || bytes <= 0) {
       publish(
         failTask(db, row.id, {
@@ -969,19 +970,8 @@ function removePasslogFiles(prefix: string): void {
 }
 
 function durationOf(row: TaskRow): number | null {
-  if (!row.compile_meta_json) {
-    return null;
-  }
-  try {
-    const meta: unknown = JSON.parse(row.compile_meta_json);
-    if (typeof meta !== 'object' || meta === null) {
-      return null;
-    }
-    const value = (meta as Record<string, unknown>).duration_ms;
-    return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
-  } catch {
-    return null;
-  }
+  const value = durationMsFromStored(row.compile_meta_json);
+  return value !== null && value > 0 ? value : null;
 }
 
 function etaSeconds(
@@ -1007,18 +997,6 @@ function appendTail(current: string, text: string): string {
 function truncate(text: string): string {
   const trimmed = text.trim();
   return trimmed.length <= STDERR_TAIL_BYTES ? trimmed : trimmed.slice(-STDERR_TAIL_BYTES);
-}
-
-function fileSize(path: string | null): number | null {
-  if (!path) {
-    return null;
-  }
-  try {
-    const stats = statSync(path);
-    return stats.isFile() ? stats.size : null;
-  } catch {
-    return null;
-  }
 }
 
 function executionArgvFor(

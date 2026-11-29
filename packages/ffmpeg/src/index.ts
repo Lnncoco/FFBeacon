@@ -31,18 +31,3 @@ export function parseFfmpegVersion(banner: string): string | null {
   }
   return null;
 }
-
-/** ffprobe prints the same banner family; kept for symmetry and tests. */
-export function parseFfprobeVersion(banner: string): string | null {
-  for (const rawLine of banner.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith('ffprobe version ')) {
-      continue;
-    }
-    const token = line.slice('ffprobe version '.length).trim().split(/\s+/)[0];
-    if (token && token !== 'Copyright') {
-      return token;
-    }
-  }
-  return null;
-}

@@ -251,19 +251,8 @@ export function withWriteTx<T>(db: Database, fn: (seq: number) => T): T {
   }
 }
 
-/**
- * Counts used by `info`. The `tasks` table belongs to Phase 1; until it exists
- * the counts are deterministically zero rather than mocked.
- */
+/** Counts used by `info`; `migrate` guarantees the tasks table exists. */
 export function readCounts(db: Database): TaskCounts {
-  const hasTasks = db
-    .query<{ name: string }, []>(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tasks'",
-    )
-    .get();
-  if (!hasTasks) {
-    return { drafts: 0, queued: 0, running: 0 };
-  }
   const row = db
     .query<{ drafts: number; queued: number; running: number }, []>(
       `SELECT

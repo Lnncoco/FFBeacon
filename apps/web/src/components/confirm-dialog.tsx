@@ -9,7 +9,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import { describeExpanded, type Provenance, provenanceCounts } from '../lib/paramsDraft';
+import { type Provenance, provenanceCounts } from '../lib/paramsDraft';
+import { describeExpanded } from '../lib/paramsSummary';
 import { Dot } from './layout';
 
 interface ConfirmDialogProps {

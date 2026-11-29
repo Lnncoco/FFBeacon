@@ -1,3 +1,5 @@
+import { TARGET_SIZE_TOLERANCE_RATIO, targetSizeDeviation } from '@ffbeacon/contract';
+
 /**
  * Quality measurement for a finished trial (interface.md §3). The reference is
  * decoded source passed through the same scale/fps/pixel-format chain as the
@@ -85,8 +87,7 @@ export function targetHitOf(outputBytes: number, targetMb: number | null): boole
   if (targetMb === null || outputBytes <= 0) {
     return null;
   }
-  const targetBytes = targetMb * 1024 * 1024;
-  return Math.abs(outputBytes - targetBytes) / targetBytes <= 0.05;
+  return targetSizeDeviation(outputBytes, targetMb) <= TARGET_SIZE_TOLERANCE_RATIO;
 }
 
 /** The always-written shape (docs/spec.md §3.9): size and bitrate, no measurement. */

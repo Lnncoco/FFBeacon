@@ -28,9 +28,10 @@ import {
   toApiError,
 } from '../lib/api';
 import { issueTextOf } from '../lib/fieldIssues';
+import { formatBytes, formatDuration } from '../lib/format';
 import { fetchGuideIndex } from '../lib/guide';
+import { summarizeItems } from '../lib/mediaSummary';
 import {
-  describeExpanded,
   draftToInput,
   INITIAL_DRAFT,
   type ParamsDraft,
@@ -39,6 +40,7 @@ import {
   provenanceCounts,
   validateDraft,
 } from '../lib/paramsDraft';
+import { describeExpanded } from '../lib/paramsSummary';
 import { isProbing, type MediaState } from '../lib/useMediaProbe';
 import { AiImportDialog } from './ai-import-dialog';
 import { AutoSuggestDialog } from './auto-suggest-dialog';
@@ -46,10 +48,11 @@ import { ConfirmDialog } from './confirm-dialog';
 import { Panel } from './layout';
 import { type DraftPatch, ParamsEditor } from './params-editor';
 import { PresetManagerDialog } from './preset-manager-dialog';
-import { formatBytes, formatDuration } from './source-panel';
 
 interface TrialFormProps {
   media: MediaState;
+  /** Ready paths the user kept in the folder batch; single files ignore it. */
+  selectedPaths: ReadonlySet<string>;
   onCreated: () => void;
 }
 
@@ -82,7 +85,7 @@ const NO_PRESET = '__none';
  * imports the compiler: `/api/trial/preview` returns the same plan the runner
  * would use, so what the confirmation sheet shows is what runs.
  */
-export function TrialForm({ media, onCreated }: TrialFormProps) {
+export function TrialForm({ media, selectedPaths, onCreated }: TrialFormProps) {
   const [draft, setDraft] = useState<ParamsDraft>(INITIAL_DRAFT);
   const [provenance, setProvenance] = useState<Provenance>({});
   const [phase, setPhase] = useState<Phase>('idle');
@@ -118,7 +121,7 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
 
   const issues = useMemo(() => validateDraft(draft), [draft]);
   const counts = provenanceCounts(provenance);
-  const digest = useMemo(() => digestOf(media), [media]);
+  const digest = useMemo(() => digestOf(media, selectedPaths), [media, selectedPaths]);
 
   const summary = useMemo(() => {
     const expanded = expandParams(draftToInput(draft));
@@ -136,13 +139,13 @@ export function TrialForm({ media, onCreated }: TrialFormProps) {
     }
     if (media.status === 'batch') {
       return media.items.flatMap((item) =>
-        item.probe.status === 'ready' && item.selected
+        item.probe.status === 'ready' && selectedPaths.has(item.path)
           ? [{ mediaId: item.probe.data.media_id, name: item.name }]
           : [],
       );
     }
     return [];
-  }, [media]);
+  }, [media, selectedPaths]);
 
   const pending = isProbing(media);
   const busy = phase !== 'idle';
@@ -620,7 +623,7 @@ function hasReadyBatch(media: MediaState): boolean {
   return media.status === 'batch' && media.items.some((item) => item.probe.status === 'ready');
 }
 
-function digestOf(media: MediaState): SourceDigest {
+function digestOf(media: MediaState, selectedPaths: ReadonlySet<string>): SourceDigest {
   if (media.status === 'ready') {
     const facts = media.data.facts;
     return {
@@ -646,42 +649,18 @@ function digestOf(media: MediaState): SourceDigest {
       flags: [],
     };
   }
-  let ready = 0;
-  let failed = 0;
-  let durationMs = 0;
-  let durationCount = 0;
-  let bytes = 0;
-  let bytesCount = 0;
-  const factsList: MediaFacts[] = [];
-  const chosen = media.items.filter((item) => item.selected);
-  for (const item of media.items) {
-    if (item.probe.status === 'error') {
-      failed += 1;
-    }
-  }
-  for (const item of chosen) {
-    if (item.probe.status === 'ready') {
-      ready += 1;
-      factsList.push(item.probe.data.facts);
-      if (item.probe.data.facts.duration_ms !== null) {
-        durationMs += item.probe.data.facts.duration_ms;
-        durationCount += 1;
-      }
-    }
-    if (item.size !== null) {
-      bytes += item.size;
-      bytesCount += 1;
-    }
-  }
+  const chosen = media.items.filter((item) => selectedPaths.has(item.path));
+  const summary = summarizeItems(chosen);
+  const failed = media.items.filter((item) => item.probe.status === 'error').length;
   return {
-    files: chosen.length,
-    ready,
+    files: summary.files,
+    ready: summary.ready,
     failed,
-    durationMs: durationCount > 0 ? durationMs : null,
-    durationPartial: durationCount < chosen.length,
-    bytes: bytesCount > 0 ? bytes : null,
-    bytesPartial: bytesCount < chosen.length,
-    flags: flagsOf(factsList),
+    durationMs: summary.durationMs,
+    durationPartial: summary.durationPartial,
+    bytes: summary.bytes,
+    bytesPartial: summary.bytesPartial,
+    flags: flagsOf(summary.facts),
   };
 }
 

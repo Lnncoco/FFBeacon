@@ -29,6 +29,8 @@ import {
 } from '@/components/ui/table';
 import { type ApiError, fetchFs, mediaFileUrl, mediaThumbnailUrl, toApiError } from '../lib/api';
 import { type DropPayload, type DroppedPath, parseDroppedPath } from '../lib/droppedPath';
+import { formatBytes, formatDuration } from '../lib/format';
+import { summarizeItems } from '../lib/mediaSummary';
 import {
   readLastDir,
   readRecentSources,
@@ -41,6 +43,8 @@ import { BeaconMark, Dot, Panel, Pill } from './layout';
 interface SourcePanelProps {
   media: MediaState;
   onProbe: (path: string, refresh: boolean) => void;
+  /** Paths kept in the current job (batch view only). */
+  selected: ReadonlySet<string>;
   /** Batch only: per-file include/exclude for the current job. */
   onSelect: (path: string, selected: boolean) => void;
   onSelectAll: (selected: boolean) => void;
@@ -56,6 +60,7 @@ interface SourcePanelProps {
 export function SourcePanel({
   media,
   onProbe,
+  selected,
   onSelect,
   onSelectAll,
   onOpenSettings,
@@ -293,7 +298,12 @@ export function SourcePanel({
           {media.status === 'ready' ? (
             <MediaFactsView media={media.data} />
           ) : media.status === 'batch' ? (
-            <BatchMediaView media={media} onSelect={onSelect} onSelectAll={onSelectAll} />
+            <BatchMediaView
+              media={media}
+              selected={selected}
+              onSelect={onSelect}
+              onSelectAll={onSelectAll}
+            />
           ) : media.status === 'error' ? (
             <EmptyNote
               tone="danger"
@@ -430,10 +440,12 @@ function MediaFactsView({ media }: { media: ProbeData }) {
 
 function BatchMediaView({
   media,
+  selected,
   onSelect,
   onSelectAll,
 }: {
   media: Extract<MediaState, { status: 'batch' }>;
+  selected: ReadonlySet<string>;
   onSelect: (path: string, selected: boolean) => void;
   onSelectAll: (selected: boolean) => void;
 }) {
@@ -448,24 +460,9 @@ function BatchMediaView({
 
   const progress = mediaProgress(media);
   const selectable = media.items.filter((item) => item.probe.status === 'ready');
-  const selectedCount = selectable.filter((item) => item.selected).length;
+  const selectedCount = selectable.filter((item) => selected.has(item.path)).length;
   const allSelected = selectable.length > 0 && selectedCount === selectable.length;
-  let totalBytes = 0;
-  let bytesCount = 0;
-  let totalDuration = 0;
-  let durationCount = 0;
-  for (const item of media.items) {
-    if (item.size !== null) {
-      totalBytes += item.size;
-      bytesCount += 1;
-    }
-    if (item.probe.status === 'ready' && item.probe.data.facts.duration_ms !== null) {
-      totalDuration += item.probe.data.facts.duration_ms;
-      durationCount += 1;
-    }
-  }
-  const durationPartial = durationCount < media.items.length;
-  const bytesPartial = bytesCount < media.items.length;
+  const summary = summarizeItems(media.items);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -476,11 +473,13 @@ function BatchMediaView({
           已选 <b className="font-mono text-foreground">{selectedCount}</b>
           <span className="mx-1.5 text-border">/</span>
           时长{' '}
-          {durationCount === 0
+          {summary.durationMs === null
             ? '—'
-            : `${durationPartial ? '≥ ' : ''}${formatDuration(totalDuration)}`}
+            : `${summary.durationPartial ? '≥ ' : ''}${formatDuration(summary.durationMs)}`}
           <span className="mx-1.5 text-border">/</span>
-          {bytesCount === 0 ? '—' : `${bytesPartial ? '≥ ' : ''}${formatBytes(totalBytes)}`}
+          {summary.bytes === null
+            ? '—'
+            : `${summary.bytesPartial ? '≥ ' : ''}${formatBytes(summary.bytes)}`}
         </p>
         <div className="flex items-center gap-2">
           {selectable.length > 0 ? (
@@ -532,7 +531,12 @@ function BatchMediaView({
           </TableHeader>
           <TableBody>
             {media.items.map((item) => (
-              <MediaRow key={item.path} item={item} onSelect={onSelect} />
+              <MediaRow
+                key={item.path}
+                item={item}
+                selected={selected.has(item.path)}
+                onSelect={onSelect}
+              />
             ))}
           </TableBody>
         </Table>
@@ -543,9 +547,11 @@ function BatchMediaView({
 
 function MediaRow({
   item,
+  selected,
   onSelect,
 }: {
   item: MediaItem;
+  selected: boolean;
   onSelect: (path: string, selected: boolean) => void;
 }) {
   const probe = item.probe;
@@ -558,12 +564,12 @@ function MediaRow({
   return (
     <TableRow
       className={`${probe.status === 'error' ? 'bg-destructive/5 hover:bg-destructive/10' : ''} ${
-        item.selected ? '' : 'opacity-60'
+        selected ? '' : 'opacity-60'
       }`}
     >
       <TableCell className="py-2 pl-3">
         <Checkbox
-          checked={item.selected}
+          checked={selected}
           disabled={probe.status !== 'ready'}
           onCheckedChange={(checked) => onSelect(item.path, checked === true)}
           aria-label={`选择 ${item.name}`}
@@ -854,31 +860,6 @@ function SourcePickerDialog({
       </DialogContent>
     </Dialog>
   );
-}
-
-export function formatDuration(ms: number | null): string {
-  if (ms === null || !Number.isFinite(ms) || ms <= 0) {
-    return '—';
-  }
-  const total = Math.round(ms / 1000);
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const seconds = total % 60;
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
-}
-
-export function formatBytes(bytes: number): string {
-  if (bytes >= 1024 ** 3) {
-    return `${(bytes / 1024 ** 3).toFixed(2)} GB`;
-  }
-  if (bytes >= 1024 ** 2) {
-    return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
-  }
-  if (bytes >= 1024) {
-    return `${Math.round(bytes / 1024)} KB`;
-  }
-  return `${bytes} B`;
 }
 
 function formatFps(facts: MediaFacts): string {

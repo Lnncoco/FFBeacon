@@ -13,14 +13,13 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { issueText } from '../lib/fieldIssues';
 import {
-  diffExpanded,
   draftToInput,
-  type ParamDiff,
   type ParamsDraft,
   type Provenance,
   parseSuggestionText,
   type SuggestionResult,
 } from '../lib/paramsDraft';
+import { diffExpanded, type ParamDiff } from '../lib/paramsSummary';
 
 interface AiImportDialogProps {
   base: ParamsDraft;

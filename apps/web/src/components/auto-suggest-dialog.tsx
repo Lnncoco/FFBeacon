@@ -10,9 +10,9 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import type { ApiError } from '../lib/api';
-import { describeExpanded } from '../lib/paramsDraft';
+import { formatBytes, formatDuration } from '../lib/format';
+import { describeExpanded } from '../lib/paramsSummary';
 import { Dot } from './layout';
-import { formatBytes, formatDuration } from './source-panel';
 
 const TIER_LABEL: Record<SuggestData['tiers'][number]['tier'], string> = {
   quality: '画质优先',

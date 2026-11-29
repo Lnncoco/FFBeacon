@@ -21,11 +21,6 @@ export interface PresetWrite {
   updated_at: string;
 }
 
-export function countPresets(db: Database): number {
-  const row = db.query<{ count: number }, []>('SELECT COUNT(*) AS count FROM presets').get();
-  return row?.count ?? 0;
-}
-
 export function listPresets(db: Database): PresetRow[] {
   return db.query<PresetRow, []>('SELECT * FROM presets ORDER BY seq ASC').all();
 }

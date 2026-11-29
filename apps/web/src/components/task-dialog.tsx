@@ -1,11 +1,11 @@
 import type {
-  TaskBuild,
   TaskDetail,
   TaskStatus,
   TaskSummary,
   VerifyCheck,
   VerifyData,
 } from '@ffbeacon/contract';
+import { formatTaskBuild, taskBuildsDiffer } from '@ffbeacon/contract';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
@@ -37,10 +37,10 @@ import {
   toApiError,
   verifyTask,
 } from '../lib/api';
+import { formatBytes } from '../lib/format';
 import { filterKeyLines } from '../lib/taskLog';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
 import { Dot, Field, Panel, Pill } from './layout';
-import { formatBytes } from './source-panel';
 
 interface TaskDialogProps {
   taskId: string;
@@ -590,14 +590,14 @@ export function TaskDialog({
                           {detail.build.created ? (
                             <Field
                               label="编译构建"
-                              value={formatBuild(detail.build.created)}
+                              value={formatTaskBuild(detail.build.created)}
                               tone="muted"
                             />
                           ) : null}
                           {detail.build.runner ? (
                             <Field
                               label="执行构建"
-                              value={formatBuild(detail.build.runner)}
+                              value={formatTaskBuild(detail.build.runner)}
                               tone="muted"
                             />
                           ) : null}
@@ -630,7 +630,7 @@ export function TaskDialog({
                     <Field label="产物大小" value={formatBytes(detail.summary.output_bytes)} />
                   ) : null}
                 </dl>
-                {buildsDiffer(detail.build.created, detail.build.runner) ? (
+                {taskBuildsDiffer(detail.build.created, detail.build.runner) ? (
                   <p className="mt-2 text-meta leading-relaxed text-warning">
                     该任务的命令由另一个构建编译、又由另一个构建执行；排查报错时以日志头部的 build
                     行为准。
@@ -1064,20 +1064,6 @@ function CheckMark({ severity }: { severity: VerifyCheck['severity'] }) {
         : 'text-destructive';
   const glyph = severity === 'pass' ? '✓' : severity === 'warn' ? '!' : '×';
   return <span className={`w-3 shrink-0 text-center font-mono ${tone}`}>{glyph}</span>;
-}
-
-function formatBuild(build: TaskBuild): string {
-  const commit = build.commit ? `+${build.commit.slice(0, 7)}` : '';
-  const boot = build.boot_id ? ` · boot ${build.boot_id.slice(0, 8)}` : '';
-  return `${build.version}${commit}${boot}`;
-}
-
-function buildsDiffer(created: TaskBuild | null, runner: TaskBuild | null): boolean {
-  return (
-    created !== null &&
-    runner !== null &&
-    (created.version !== runner.version || created.commit !== runner.commit)
-  );
 }
 
 function StatusPill({

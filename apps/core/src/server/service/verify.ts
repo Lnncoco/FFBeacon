@@ -3,6 +3,8 @@ import { closeSync, openSync, readSync, statSync } from 'node:fs';
 import { extname } from 'node:path';
 import {
   type FfmpegInfo,
+  TARGET_SIZE_TOLERANCE_RATIO,
+  targetSizeDeviation,
   type VerifyCheck,
   type VerifyData,
   verifyDataSchema,
@@ -21,8 +23,6 @@ export interface VerifyIo {
 
 const DURATION_TOLERANCE_MS = 1500;
 const DURATION_TOLERANCE_RATIO = 0.02;
-/** docs/spec.md §4.5: the same ±5% band the runner uses for `target_hit`. */
-const TARGET_TOLERANCE_RATIO = 0.05;
 
 interface ParamsView {
   video?: { mode?: string; codec?: string; pixel_format?: string };
@@ -201,12 +201,11 @@ export async function verifyTask(
 
   const targetMb = params?.target_size_mb ?? null;
   if (targetMb !== null && targetMb > 0 && stats.size > 0) {
-    const targetBytes = targetMb * 1024 * 1024;
-    const deviation = Math.abs(stats.size - targetBytes) / targetBytes;
+    const deviation = targetSizeDeviation(stats.size, targetMb);
     checks.push({
       name: 'target_size',
-      severity: deviation <= TARGET_TOLERANCE_RATIO ? 'pass' : 'warn',
-      expected: `${targetMb} MB (±5%)`,
+      severity: deviation <= TARGET_SIZE_TOLERANCE_RATIO ? 'pass' : 'warn',
+      expected: `${targetMb} MB (±${TARGET_SIZE_TOLERANCE_RATIO * 100}%)`,
       actual: `${stats.size} B (${(deviation * 100).toFixed(1)}% off)`,
     });
   }

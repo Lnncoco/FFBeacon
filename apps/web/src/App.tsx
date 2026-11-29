@@ -21,7 +21,7 @@ import { Dot, Panel, Pill } from './components/layout';
 import { LogPeek } from './components/log-peek';
 import { RunPanel } from './components/run-panel';
 import { SettingsDialog } from './components/settings-dialog';
-import { formatBytes, SourcePanel } from './components/source-panel';
+import { SourcePanel } from './components/source-panel';
 import { type Step, StepRail } from './components/step-rail';
 import { TaskDialog } from './components/task-dialog';
 import { TaskQueue } from './components/task-queue';
@@ -35,6 +35,8 @@ import {
   fetchTmpUsage,
   toApiError,
 } from './lib/api';
+import { formatBytes } from './lib/format';
+import { type SourceSelection, useSourceSelection } from './lib/sourceSelection';
 import { useMediaProbe } from './lib/useMediaProbe';
 import { navigate, routeHref, useRoute } from './lib/useRoute';
 import { useTaskStream } from './lib/useTaskStream';
@@ -46,7 +48,8 @@ type LoadState =
 
 export default function App() {
   const [state, setState] = useState<LoadState>({ status: 'loading' });
-  const { media, probe, setSelected, setAllSelected } = useMediaProbe();
+  const { media, probe } = useMediaProbe();
+  const selection = useSourceSelection(media);
   const [cancelling, setCancelling] = useState<ReadonlySet<string>>(new Set());
   const [queueError, setQueueError] = useState<ApiError | null>(null);
   const [cleanupOpen, setCleanupOpen] = useState(false);
@@ -472,8 +475,7 @@ export default function App() {
                 <NewView
                   media={media}
                   onProbe={probe}
-                  onSelect={setSelected}
-                  onSelectAll={setAllSelected}
+                  selection={selection}
                   onCreated={refreshTasks}
                   onOpenSettings={() => setSettingsOpen(true)}
                 />
@@ -554,31 +556,23 @@ export default function App() {
 function NewView({
   media,
   onProbe,
-  onSelect,
-  onSelectAll,
+  selection,
   onCreated,
   onOpenSettings,
 }: {
   media: ReturnType<typeof useMediaProbe>['media'];
   onProbe: (path: string, refresh: boolean) => void;
-  onSelect: (path: string, selected: boolean) => void;
-  onSelectAll: (selected: boolean) => void;
+  selection: SourceSelection;
   onCreated: () => void;
   onOpenSettings: () => void;
 }) {
   const total = media.status === 'ready' ? 1 : media.status === 'batch' ? media.items.length : 0;
-  const ready =
-    media.status === 'ready'
-      ? 1
-      : media.status === 'batch'
-        ? media.items.filter((item) => item.probe.status === 'ready' && item.selected).length
-        : 0;
-  const sourceDone = ready > 0;
+  const sourceDone = selection.selectedReady > 0;
   const steps: Step[] = [
     {
       id: 'source',
       label: '选源',
-      hint: total === 0 ? '未选择' : `已选 ${ready}/${total}`,
+      hint: total === 0 ? '未选择' : `已选 ${selection.selectedReady}/${total}`,
       state: sourceDone ? 'done' : 'active',
     },
     {
@@ -607,11 +601,12 @@ function NewView({
       <SourcePanel
         media={media}
         onProbe={onProbe}
-        onSelect={onSelect}
-        onSelectAll={onSelectAll}
+        selected={selection.selected}
+        onSelect={selection.setSelected}
+        onSelectAll={selection.setAllSelected}
         onOpenSettings={onOpenSettings}
       />
-      <TrialForm media={media} onCreated={onCreated} />
+      <TrialForm media={media} selectedPaths={selection.selected} onCreated={onCreated} />
     </div>
   );
 }

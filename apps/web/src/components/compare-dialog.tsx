@@ -19,8 +19,8 @@ import {
   type CompareEntry,
   orderCompareEntries,
 } from '../lib/compare';
+import { formatBytes } from '../lib/format';
 import { Pill, type PillTone } from './layout';
-import { formatBytes } from './source-panel';
 
 interface CompareDialogProps {
   groupId: string;

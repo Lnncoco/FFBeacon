@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { AppError } from '../errors';
+import { fileSizeOf } from '../file-size';
 import { runProcess } from '../process';
 import { getMediaById, mediaFactsOf } from '../repo/media';
 import { getTaskById } from '../repo/tasks';
@@ -162,7 +163,7 @@ export async function createThumbnail(
     .digest('hex')
     .slice(0, 32);
   const finalPath = join(deps.thumbsDir, `${key}.jpg`);
-  const cachedSize = fileSize(finalPath);
+  const cachedSize = fileSizeOf(finalPath, { requirePositive: true });
   if (cachedSize !== null) {
     return { path: finalPath, size: cachedSize, contentType: 'image/jpeg' };
   }
@@ -205,7 +206,7 @@ export async function createThumbnail(
   } catch {
     // A concurrent request may have published the same key first. Its file is
     // just as valid as ours; only report failure when no cache file exists.
-    const racedSize = fileSize(finalPath);
+    const racedSize = fileSizeOf(finalPath, { requirePositive: true });
     cleanup(tempPath);
     if (racedSize !== null) {
       return { path: finalPath, size: racedSize, contentType: 'image/jpeg' };
@@ -213,7 +214,7 @@ export async function createThumbnail(
     throw thumbnailFailed('cache_write_failed', result.exitCode);
   }
 
-  const size = fileSize(finalPath);
+  const size = fileSizeOf(finalPath, { requirePositive: true });
   if (size === null) {
     throw thumbnailFailed('cache_write_failed', result.exitCode);
   }
@@ -224,15 +225,6 @@ function outputFingerprint(path: string): { size: number; mtimeMs: number } | nu
   try {
     const stats = statSync(path);
     return stats.isFile() ? { size: stats.size, mtimeMs: Math.round(stats.mtimeMs) } : null;
-  } catch {
-    return null;
-  }
-}
-
-function fileSize(path: string): number | null {
-  try {
-    const stats = statSync(path);
-    return stats.isFile() && stats.size > 0 ? stats.size : null;
   } catch {
     return null;
   }

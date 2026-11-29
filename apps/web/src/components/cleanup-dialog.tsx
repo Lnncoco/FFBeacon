@@ -12,7 +12,7 @@ import {
 } from '@/components/ui/dialog';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { type ApiError, fetchTmpUsage } from '../lib/api';
-import { formatBytes } from './source-panel';
+import { formatBytes } from '../lib/format';
 
 interface CleanupDialogProps {
   cleaning: boolean;

@@ -14,9 +14,9 @@ import {
 } from '@/components/ui/table';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
+import { formatBytes, formatDuration } from '../lib/format';
 import { isFinishingPhase } from '../lib/taskPhase';
 import { Dot, type DotTone, EmptyState } from './layout';
-import { formatBytes, formatDuration } from './source-panel';
 
 interface TaskQueueProps {
   tasks: TaskSummary[];

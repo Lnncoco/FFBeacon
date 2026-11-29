@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { parseFfmpegVersion, parseFfprobeVersion } from '../src/index';
+import { parseFfmpegVersion } from '../src/index';
 
 describe('ffmpeg banner parsing', () => {
   test('parses a release banner', () => {
@@ -19,9 +19,5 @@ describe('ffmpeg banner parsing', () => {
   test('returns null when the banner is absent or unrelated', () => {
     expect(parseFfmpegVersion('')).toBeNull();
     expect(parseFfmpegVersion('ffprobe version 7.1 Copyright')).toBeNull();
-  });
-
-  test('parses ffprobe separately', () => {
-    expect(parseFfprobeVersion('ffprobe version 7.1 Copyright')).toBe('7.1');
   });
 });

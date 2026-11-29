@@ -15,6 +15,7 @@ import {
   type DoctorData,
   doctorDataSchema,
   type ErrorInfo,
+  formatTaskBuild,
   genericEnvelopeSchema,
   type InfoData,
   type InspectData,
@@ -33,11 +34,11 @@ import {
   type SuggestData,
   settingsViewSchema,
   suggestDataSchema,
-  type TaskBuild,
   type TaskDetail,
   type TaskListData,
   type TaskSummary,
   type TrialResponse,
+  taskBuildsDiffer,
   taskDetailSchema,
   taskListDataSchema,
   taskLogDataSchema,
@@ -1369,9 +1370,9 @@ function printTaskDetail(detail: TaskDetail): void {
   writeLine(`created     ${task.created_at} by ${task.created_by}`);
   if (detail.build.created || detail.build.runner) {
     writeLine(
-      `build       created ${describeBuild(detail.build.created)}  ran ${describeBuild(detail.build.runner)}`,
+      `build       created ${detail.build.created === null ? '-' : formatTaskBuild(detail.build.created)}  ran ${detail.build.runner === null ? '-' : formatTaskBuild(detail.build.runner)}`,
     );
-    if (createdAndRanDiffer(detail.build.created, detail.build.runner)) {
+    if (taskBuildsDiffer(detail.build.created, detail.build.runner)) {
       logError(
         'warning: this task was compiled by a different build than the one that ran it; compare both before trusting the error.',
       );
@@ -1407,23 +1408,6 @@ function printTaskDetail(detail: TaskDetail): void {
       logError(`hint:  ${detail.error.hint}`);
     }
   }
-}
-
-function describeBuild(build: TaskBuild | null): string {
-  if (!build) {
-    return '-';
-  }
-  const commit = build.commit ? `+${build.commit.slice(0, 7)}` : '';
-  const boot = build.boot_id ? ` boot ${build.boot_id.slice(0, 8)}` : '';
-  return `${build.version}${commit}${boot}`;
-}
-
-function createdAndRanDiffer(created: TaskBuild | null, runner: TaskBuild | null): boolean {
-  return (
-    created !== null &&
-    runner !== null &&
-    (created.version !== runner.version || created.commit !== runner.commit)
-  );
 }
 
 function dimensions(width: number | null, height: number | null): string {

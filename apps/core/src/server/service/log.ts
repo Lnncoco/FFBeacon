@@ -1,7 +1,8 @@
 import type { Database } from 'bun:sqlite';
-import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import { closeSync, openSync, readSync } from 'node:fs';
 import type { TaskLogData } from '@ffbeacon/contract';
 import { AppError } from '../errors';
+import { fileSizeOf } from '../file-size';
 import { getTaskById } from '../repo/tasks';
 
 /** interface.md §8: a single log read returns at most the last 1 MiB. */
@@ -41,7 +42,7 @@ export function readTaskLog(db: Database, id: string, query: LogQuery): TaskLogD
   if (!path) {
     return { lines: [], cursor: encodeCursor(0), eof: true };
   }
-  const size = fileSize(path);
+  const size = fileSizeOf(path);
   if (size === null) {
     return { lines: [], cursor: encodeCursor(0), eof: true };
   }
@@ -99,7 +100,7 @@ export function readLogTail(path: string | null, count = 20): string[] {
   if (!path || count <= 0) {
     return [];
   }
-  const size = fileSize(path);
+  const size = fileSizeOf(path);
   if (size === null || size === 0) {
     return [];
   }
@@ -181,15 +182,6 @@ function splitLines(text: string): string[] {
     .split('\n')
     .map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line))
     .filter((line, index, all) => !(index === all.length - 1 && line === ''));
-}
-
-function fileSize(path: string): number | null {
-  try {
-    const stats = statSync(path);
-    return stats.isFile() ? stats.size : null;
-  } catch {
-    return null;
-  }
 }
 
 function lastNewlineByte(buffer: Buffer): number {

@@ -2,10 +2,10 @@ import type { PublicInfoData, TaskSummary, TmpUsageData } from '@ffbeacon/contra
 import { ArrowRight, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
+import { formatBytes, formatDuration } from '../lib/format';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
 import type { TaskStream } from '../lib/useTaskStream';
 import { Pill } from './layout';
-import { formatBytes, formatDuration } from './source-panel';
 
 interface RunPanelProps {
   tasks: TaskSummary[];

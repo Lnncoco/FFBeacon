@@ -9,6 +9,8 @@ import {
   paramsInputSchema,
   paramsLabel,
   QUALITY_DEFAULT,
+  TARGET_SIZE_TOLERANCE_RATIO,
+  targetSizeDeviation,
   videoAdvancedSchema,
 } from '../src/index';
 
@@ -400,5 +402,13 @@ describe('audio options (docs/spec.md §4.2)', () => {
       return;
     }
     expect(result.fields.map((field) => field.reason)).toContain('not_applicable_when_audio_none');
+  });
+});
+
+describe('target size tolerance (docs/spec.md §4.5)', () => {
+  test('deviation is relative and the band is 5%', () => {
+    expect(targetSizeDeviation(100 * 1024 * 1024, 100)).toBe(0);
+    expect(targetSizeDeviation(110 * 1024 * 1024, 100)).toBeCloseTo(0.1, 6);
+    expect(TARGET_SIZE_TOLERANCE_RATIO).toBe(0.05);
   });
 });

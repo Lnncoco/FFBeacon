@@ -1,4 +1,4 @@
-import { type ErrorInfo, genericEnvelopeSchema, makeError, type Warning } from '@ffbeacon/contract';
+import { type ErrorInfo, genericEnvelopeSchema, type Warning } from '@ffbeacon/contract';
 import { AppError } from '../server/errors';
 import { resolveServer } from './client';
 
@@ -99,17 +99,4 @@ function appErrorFromEnvelope(error: ErrorInfo | null): AppError {
     );
   }
   return new AppError(error.code, error.message, error.hint, error.details);
-}
-
-/** Kept for callers that need a plain unified error without throwing. */
-export function describeError(error: unknown): ErrorInfo {
-  if (error instanceof AppError) {
-    return error.toErrorInfo();
-  }
-  return makeError(
-    'unknown',
-    'The command failed unexpectedly.',
-    'Re-run with the same arguments; if it persists, check the server console.',
-    { reason: error instanceof Error ? error.message : String(error) },
-  );
 }

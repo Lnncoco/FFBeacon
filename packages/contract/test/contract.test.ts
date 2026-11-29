@@ -10,6 +10,7 @@ import {
   ENVELOPE_SCHEMA_VERSION,
   envelopeSchema,
   errorEnvelope,
+  formatTaskBuild,
   fsDataSchema,
   genericEnvelopeSchema,
   getCommandSpec,
@@ -28,6 +29,7 @@ import {
   schemaDataSchema,
   serverFileSchema,
   type TaskSummary,
+  taskBuildsDiffer,
   taskDetailSchema,
   taskListDataSchema,
   taskSummarySchema,
@@ -649,5 +651,20 @@ describe('wait / raw / verify contracts', () => {
         checks: [{ name: 'encoder', severity: 'maybe' }],
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('task build identity', () => {
+  const build = { version: '0.2.0', commit: 'abcdef1234567890', boot_id: 'boot-123456789' };
+
+  test('formats one identity phrase for CLI, UI and logs', () => {
+    expect(formatTaskBuild(build)).toBe('0.2.0+abcdef1 · boot boot-123');
+    expect(formatTaskBuild({ version: '0.2.0', commit: null, boot_id: null })).toBe('0.2.0');
+  });
+
+  test('diffs by version or commit, never by boot id', () => {
+    expect(taskBuildsDiffer(build, { ...build, boot_id: 'other' })).toBe(false);
+    expect(taskBuildsDiffer(build, { ...build, commit: 'ffff' })).toBe(true);
+    expect(taskBuildsDiffer(null, build)).toBe(false);
   });
 });

@@ -576,6 +576,15 @@ export function canonicalParamsJson(params: ExpandedParams): string {
   return canonicalStringify({ ...params, params_contract: PARAMS_CONTRACT });
 }
 
+/** The one tolerance for "hit the target size" (docs/spec.md §4.5). */
+export const TARGET_SIZE_TOLERANCE_RATIO = 0.05;
+
+/** |output − target| / target, with the target expressed in MB. */
+export function targetSizeDeviation(outputBytes: number, targetMb: number): number {
+  const targetBytes = targetMb * 1024 * 1024;
+  return Math.abs(outputBytes - targetBytes) / targetBytes;
+}
+
 const CODEC_LABEL: Record<VideoCodec, string> = {
   h264: 'H.264',
   hevc: 'H.265',
