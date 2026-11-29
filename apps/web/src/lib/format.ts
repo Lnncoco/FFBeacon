@@ -24,3 +24,16 @@ export function formatDuration(ms: number | null): string {
   const pad = (value: number) => String(value).padStart(2, '0');
   return hours > 0 ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
 }
+
+/** Compact kbps text for drafts and summaries (1234567 bps → "1234.567"). */
+export function formatKbps(bps: number | null): string {
+  if (bps === null) {
+    return '—';
+  }
+  return String(Number((bps / 1000).toFixed(3)));
+}
+
+/** Compact seconds text (1500 ms → "1.5s"). */
+export function formatSeconds(ms: number): string {
+  return `${Number((ms / 1000).toFixed(3))}s`;
+}

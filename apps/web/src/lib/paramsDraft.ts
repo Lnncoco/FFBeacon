@@ -20,6 +20,7 @@ import {
   type VideoResolution,
   type VideoSpeed,
 } from '@ffbeacon/contract';
+import { formatKbps, formatSeconds } from './format';
 
 /**
  * Editable form state for one parameter set. Text fields stay text so clearing
@@ -684,17 +685,6 @@ function toBps(text: string): number | null {
 function toMs(text: string): number | null {
   const seconds = parseDecimal(text);
   return seconds === null ? null : Math.round(seconds * 1000);
-}
-
-export function formatKbps(bps: number | null): string {
-  if (bps === null) {
-    return '—';
-  }
-  return String(Number((bps / 1000).toFixed(3)));
-}
-
-export function formatSeconds(ms: number): string {
-  return `${Number((ms / 1000).toFixed(3))}s`;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

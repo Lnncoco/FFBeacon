@@ -1,11 +1,10 @@
 import type { ExpandedParams } from '@ffbeacon/contract';
+import { formatKbps, formatSeconds } from './format';
 import {
   AUDIO_CHANNELS_LABEL,
   AUDIO_CODEC_LABEL,
   AUDIO_MODE_LABEL,
   CODEC_LABEL,
-  formatKbps,
-  formatSeconds,
   PIXEL_FORMAT_LABEL,
   RESOLUTION_LABEL,
   SPEED_LABEL,

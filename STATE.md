@@ -16,7 +16,9 @@
 - **职责拆分**：`paramsDraft.ts` 只保留草稿模型/转换/校验/建议解析；摘要与 diff 移到 `lib/paramsSummary.ts`。`App.tsx` 721→约 570 行（NewView、反馈组件独立）；`source-panel.tsx` 871→655（文件选择器独立为 `source-picker.tsx`）；TaskDialog 的数据流抽成 `useTaskWatch/useTaskGroup/useTaskVerify/useTaskPin`，组件只保留复习表单与渲染（1150→998），组内排序有单测。
 - **死代码/配置**：删除无引用的 `ui/tabs.tsx`、`describeError`、`countPresets`、`parseFfprobeVersion`（含测试）、`readCounts` 的 Phase-0 守卫；`shadcn` 移到 devDependencies；修正 `components.json` 的 `@/lib/utils`、`@/hooks` 别名。
 - **文档**：design §5.5 增加“探针结果只存事实、作业状态独立 hook、汇总单一实现”；plan 记录“部分完成”，列明未拆项。
-- 新增测试：构建标识格式/差异、目标体积偏差、批量汇总。
+- **CLI 分层（架构切片）**：`cli/actions.ts` 只保留参数解析/调用/退出码（1476→1101）；纯文本渲染移到 `cli/print.ts`（341 行）；无 IO 格式化移到 `cli/format.ts` 并有单测。大文件架构规则写入 design §5.7。
+- 修正一处早前拆分耦合：`paramsSummary` 不再向 `paramsDraft` 借格式化，`formatKbps/formatSeconds` 归入 `lib/format.ts`。
+- 新增测试：构建标识格式/差异、目标体积偏差、批量汇总、CLI 格式化、组内排序。
 
 ## 明确保留的“历史兼容”（有真实旧数据保护）
 
@@ -26,12 +28,12 @@
 ## 未完成（下一轮候选）
 
 1. `cli/actions.ts` 打印器拆分：尝试过，辅助函数与打印器交错，已回退；需先补纯函数单测再拆。
-2. `validateDraft` 与契约规则合并为单一校验源（文案敏感，逐条对照）；`runner` 测量职责外移到 metrics（接口显式化、可单测）；CLI 打印器按展示职责拆分（先补纯函数测试）。
+2. `validateDraft` 与契约规则合并为单一校验源（文案敏感，逐条对照）；`runner` 的测量职责外移到 metrics（先定义显式接口，再迁移）。
 3. `validateDraft` 重复契约规则（文案敏感，需逐条对照后再合并）。
 
 ## 进行中
 
-- 无。工作树 **41 个改动文件**未提交（本轮 refactor + 文档）。dev 进程已停止。
+- 无。工作树为最新一轮改动，提交见下条。dev 进程已停止。
 
 ## 下一步
 
