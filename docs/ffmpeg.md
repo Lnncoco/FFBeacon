@@ -21,7 +21,7 @@
 | 奇数宽高                     | 目标宽或高为奇数                             | `trunc(w*sar/2)*2` 修正并记 `dimensions_adjusted`                          |
 | HDR（PQ / HLG）              | `color_transfer` ∈ {smpte2084, arib-std-b67} | `tonemap: auto` 默认转 SDR，见 §4                                          |
 | 10-bit（p010 / yuv420p10le） | `pix_fmt` 位深 ≥ 10                          | 默认输出 8-bit `yuv420p`；显式 `pixel_format` 才保留 10-bit（h264 不支持） |
-| 多音轨                       | `audio` 流 > 1                               | 默认首轨并重编码为容器默认音频；当前没有"全带"参数                         |
+| 多音轨                       | `audio` 流 > 1                               | 默认首轨并重编码为容器默认音频；`audio.track` 选择其一，无“全带”参数       |
 | 字幕轨                       | `subtitle` 流存在                            | 默认 `subtitles: none`；`copy` 需容器支持                                  |
 | 章节                         | `chapters` 非空                              | 默认保留（`-map_chapters 0`）                                              |
 | 超长（> 4 小时）             | `duration`                                   | 建议先 `trim`；不自动分段                                                  |

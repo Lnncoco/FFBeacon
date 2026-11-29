@@ -1,42 +1,47 @@
 # 会话交接
 
-> 给下一个会话（人或 AI）的入口：30 秒了解现状。**每轮工作结束时整体重写本文件，不追加历史**——历史在 git，真相在 docs/。
+> 给下一个会话（人或 AI）的入口：30 秒了解现状。**每轮工作结束时整体重写本文件**——历史在 git，真相在 docs/。
 
 更新时间：2026-11-29
 
 ## 当前位置
 
-- 阶段：**文档轮完成，M7 待开工**。M7（UI 暴露收口，11 项）与 M8（core 更名 / 无 web 降级 / ffmpeg 一键获取 / 桌面窗口 / 打包冒烟）已写入 docs/plan.md，实现未开始。
-- 约定顺序：M7 → M8#1 更名 → M8 其余。
+- 阶段：**功能主体完成 + 参数面板增强 + 批量勾选/快捷目录 + 测试素材**。参数契约 v4、编译器 v4。
+- 验证：lint / typecheck / **528 测试**全绿；exe 冒烟（含 `--sample` 用新测试片）通过。
 
-## 上一轮完成（2026-11-28）
+## 本轮完成（2026-11-29）
 
-- docs 重构为 5 文件最终真相（README/design/spec/ffmpeg/plan），M2/M3 能力状态对齐。
-- UI/UX 全量走查（隔离实例 + AX 检查），发现项已转为 plan.md M7 清单。
-- Ghost-Downloader-3 调研：一键安装机制转为 spec §5.8；桌面形态定为 Edge/Chrome `--app` 窗口。
-- 新决策已落 docs：core 更名（apps/ffbeacon→apps/core）、无 web 降级（占位页 + `web_assets:false`）、TaskSummary 增 `params_label`、suggest 增 `reason_code`。
-- 4 个包 README 已写。
+- **文件夹批量勾选**：探测后默认全选，可逐条取消/全选/全不选；仅勾选文件进入预览、入队与“本次任务”汇总；全取消时按钮提示“未勾选任何文件”。选中行降透明度，探测失败行不可勾选。
+- **选择器快捷目录**：`GET /api/fs` roots 增加 桌面/文档/视频/下载/图片（同时探测 `Desktop` 与 `OneDrive\Desktop` 重定向），盘符列在其后；有测试。
+- **参数面板**（上轮同批）：音频 channels/sample_rate/track（契约/编译器 v4）；视频处理两级（直通 vs 重编码 → 码控）；小输入/下拉 `text-meta!` 统一字号。
+- **测试视频**（从 UNC 课程目录切片，`%USERPROFILE%\Videos`）：
+  - `ffbeacon-test-h264-720p-20s.mp4`（1.9 MB）基础 H.264；
+  - `ffbeacon-test-h265-1080p-20s.mp4`（7.2 MB）HEVC 编码路径；
+  - `ffbeacon-test-copy-90s.mp4`（75 MB）原码流直通，适合目标体积/长片；
+  - `ffbeacon-test-two-audio-15s.mp4`（2.4 MB）双音轨（第 2 条为静音 eng），验证音轨选择。
+- 文档：spec §4.2/§4.7/§5.5/§6.1、design §7、plan 状态、ffmpeg.md 多音轨。
 
 ## 进行中
 
-- 无代码进行中。dev 分支有 **87 个改动文件**（文档 + M2/M3 实现 + README/STATE）。
-- 开工体检已通过（2026-11-29）：`typecheck` 全绿、`lint` 全绿、502 测试全过、`build:web` 正常。顺手修复：biome 忽略旧目录 `apps/ffbeacon/web` → `embed/`，并全仓格式化/import 排序。
-- 仍未提交：建议提交为 M7 前基线。
+- 无。工作树 **167+ 个改动文件未提交**（含 core 更名大 diff）。dev 进程已停止，需自行 `bun run dev`。
 
 ## 下一步
 
-1. 用户确认 docs 后提交基线。
-2. M7：目标体积入口 → 指标开关+文案 → `params_label` 参数摘要（contract+repo+队列+详情）→ 其余 8 项，见 plan.md M7。
-3. M8：按 plan.md M8 顺序。
+1. 提交基线（建议两条：`refactor: rename app→core` / `feat: capabilities, MCP, distribution, params v4`）。
+2. 可选打磨：ffmpeg 源国内可达性、doctor 更新提示、延迟指纹、响度归一化。
+3. 新需求按 docs-first 流程推进。
 
 ## 会话注意事项
 
-- 改行为先改 docs（spec/design），再动代码；文档只有当前真相，不做历史层。
+- 改行为先改 docs；文档只有当前真相，不做历史层。
 - UI 验证用隔离实例：临时 `LOCALAPPDATA` + `--port 7702` + `--no-open`；用户可能在 7701 跑正式实例，重启/占用端口前先问。
-- 待确认项：代码审查发现的 5 个小问题（弹窗失败自动关、pinTask 多余 GET、apiFieldIssues 双调用、NOCASE 仅 ASCII、filterSection 边界）等用户点头再修。
-- UI 修复范围以用户确认为准，逐条确认后再动（独立复核流程）。
+- Tailwind 小字号覆盖 Input 时用 `text-meta!`（原生 `text-base` 会赢）。
+- 冒烟：`bun run smoke` / `--dev` / `--no-ffmpeg` / `--sample <file>`；可用上面的测试片。
+- MCP 仅 Bearer；dev 模式无 `apps/core/embed`，指南入口隐藏。
 
 ## 已知风险 / 阻塞
 
-- 用户手里的旧 exe 报 `apps\ffbeacon\web` 缺 index.html——那是旧构建产物；新代码查 `embed/`，且 M8#2 会做无 web 降级，exe 内始终内嵌。
-- ffmpeg 官方源国内可达性差：spec §5.8 已设计主源+镜像竞速探测，实现时验证。
+- 一键获取仅 Windows；gyan.dev/BtbN 国内可达性未实测。
+- 批量勾选在探测完成前不可全选（按钮禁用），避免半探测状态入队；预期行为。
+- 旧 DB 任务不与 v4 请求去重复用（预期）；旧 media facts 失效自动重探。
+- 探测首扫仍主要耗时在 ffprobe + 4 MiB 采样哈希；延迟指纹未做。

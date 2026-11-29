@@ -83,7 +83,7 @@
   "boot_id": "...",
   "started_at": "...",
   "version": "...",
-  "params_contract": 1
+  "params_contract": 4
 }
 ```
 
@@ -358,7 +358,7 @@ media.fingerprint_sha256
 
 - `next_action`：`confirm`（draft 等人确认）、`wait`（queued/running）、`null`（终态）。
 - `terminal` 由 status 派生，但显式返回。
-- `params_label` 是服务端生成的参数摘要短语（如 `H.264 · CRF 23`、`H.265 · 目标 500MB`、`H.264 · 码率 8M`），在创建/更新时从展开参数生成；列表行、详情页、对照页共用，AI 与人读到同一短语。
+- `params_label` 是服务端生成的参数摘要短语（如 `H.264 · CRF 23`、`H.265 · 目标 500MB`、`H.264 · 码率 8M`、无码控字段时为 `H.264 · 默认画质`、直通时为 `直通 · MP4`），读时从已存展开参数派生（旧行与手写 JSON 同规则）；列表行、详情页、对照页共用，AI 与人读到同一短语。
 - 列表不含完整路径、参数或日志；完整信息只走 `TaskDetail`。
 
 **TaskDetail**（`show`）：
@@ -369,13 +369,13 @@ media.fingerprint_sha256
   "media": {"media_id":"m_...","path":"D:\\v\\a.mp4","fingerprint_sha256":"...","facts":{}},
   "output_media": {"media_id":"m_...","path":"D:\\v\\a.ffbeacon.mp4","facts":{}} | null,
   "params": {"…展开后的嵌套参数…"},
-  "params_hash": "...", "params_contract": 1, "derived_params_hash": null,
+  "params_hash": "...", "params_contract": 4, "derived_params_hash": null,
   "build": {"created": {"version":"0.2.0","commit":"e2205f4","boot_id":"..."},
             "runner": {"version":"0.2.0","commit":"e2205f4","boot_id":"..."} | null},
   "compiled": {"encoder":"libx264","quality_option":"-crf","quality_value":23,
                 "speed_option":"-preset","speed_value":"medium",
                 "derived_flags":[], "advanced_flags":[],
-                "compiler_version":1, "ffmpeg_path":"...",
+                "compiler_version":3, "ffmpeg_path":"...",
                 "ffmpeg_version":"...", "capability_digest":"..."},
   "argv": ["-hide_banner","-y","..."],
   "metrics": {"output_bytes":0,"bitrate_kbps":0,"ssim":null,"psnr":null,
@@ -421,32 +421,37 @@ media.fingerprint_sha256
 
 ### 4.2 字段
 
-| 字段                 | 类型                                           | 默认          | 校验                                                                          |
-| -------------------- | ---------------------------------------------- | ------------- | ----------------------------------------------------------------------------- |
-| `video.codec`        | `h264 \| hevc \| av1 \| vp9`                   | `h264`        | 与 `container`、`hwaccel` 兼容                                                |
-| `video.hwaccel`      | `none \| nvenc \| qsv \| amf \| videotoolbox`  | `none`        | `doctor` 单帧试编通过才接受；平台不支持时枚举仍可解析但试编拒绝               |
-| `video.quality`      | integer \| null                                | 按编码器      | UI 范围 0–63，实际范围按编码器；越低越好；与 `bitrate`、`target_size_mb` 互斥 |
-| `video.bitrate`      | integer \| null                                | null          | bps；与 `quality`、`target_size_mb` 互斥                                      |
-| `video.speed`        | `fastest \| fast \| medium \| slow \| slowest` | `medium`      | 按编码器映射；不跨编码器比数值                                                |
-| `video.resolution`   | `source \| 720p \| 1080p \| 1440p \| 2160p`    | `source`      | 短边语义；默认不放大；按显示几何修正 rotation                                 |
-| `video.fps`          | number \| null                                 | null          | 0.1–240；null 跟随源；VFR 见 §4.7                                             |
-| `video.pixel_format` | `yuv420p \| yuv420p10le`                       | `yuv420p`     | 8-bit 是兼容性底线；10-bit 需编码器支持                                       |
-| `video.tonemap`      | `auto \| none \| bt2390 \| hable`              | `auto`        | 只影响 HDR 源；见 §4.3                                                        |
-| `video.advanced`     | object                                         | `{}`          | 仅白名单键，见 §4.4                                                           |
-| `audio.mode`         | `encode \| copy \| none`                       | `encode`      | `copy` 仅容器兼容时                                                           |
-| `audio.codec`        | `aac \| opus \| null`                          | `aac`         | `encode` 时必填；`copy`/`none` 时必须 null                                    |
-| `audio.bitrate`      | integer \| null                                | 128000        | bps；`copy`/`none` 时必须 null                                                |
-| `container`          | `mp4 \| mkv \| webm`                           | `mp4`         | 与编码器/音频兼容                                                             |
-| `faststart`          | boolean                                        | mp4 为 `true` | 仅 mp4 生效                                                                   |
-| `subtitles`          | `none \| copy`                                 | `none`        | `copy` 仅兼容容器；不支持的轨显式拒绝                                         |
-| `trim.start_ms`      | integer                                        | 0             | ≥ 0                                                                           |
-| `trim.end_ms`        | integer \| null                                | null          | > start；≤ 源时长                                                             |
-| `target_size_mb`     | number \| null                                 | null          | 1–102400；与 `quality`、`bitrate` 互斥；见 §4.5                               |
+| 字段                 | 类型                                           | 默认            | 校验                                                                                                                                                                                                       |
+| -------------------- | ---------------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `video.mode`         | `encode \| copy`                               | `encode`        | `copy` 直通：不重编码；与 `quality`、`bitrate`、`target_size_mb`、非 source 的 `resolution`、`fps`、`advanced`、非 auto/none 的 `tonemap`、10-bit 互斥（`not_applicable_when_copy`）；容器按源视频编码校验 |
+| `video.codec`        | `h264 \| hevc \| av1 \| vp9`                   | `h264`          | 与 `container`、`hwaccel` 兼容                                                                                                                                                                             |
+| `video.hwaccel`      | `none \| nvenc \| qsv \| amf \| videotoolbox`  | `none`          | `doctor` 单帧试编通过才接受；平台不支持时枚举仍可解析但试编拒绝                                                                                                                                            |
+| `video.quality`      | integer \| null                                | 按编码器        | UI 范围 0–63，实际范围按编码器；越低越好；与 `bitrate`、`target_size_mb` 互斥                                                                                                                              |
+| `video.bitrate`      | integer \| null                                | null            | bps；与 `quality`、`target_size_mb` 互斥                                                                                                                                                                   |
+| `video.speed`        | `fastest \| fast \| medium \| slow \| slowest` | `medium`        | 按编码器映射；不跨编码器比数值                                                                                                                                                                             |
+| `video.resolution`   | `source \| 720p \| 1080p \| 1440p \| 2160p`    | `source`        | 短边语义；默认不放大；按显示几何修正 rotation                                                                                                                                                              |
+| `video.fps`          | number \| null                                 | null            | 0.1–240；null 跟随源；VFR 见 §4.7                                                                                                                                                                          |
+| `video.pixel_format` | `yuv420p \| yuv420p10le`                       | `yuv420p`       | 8-bit 是兼容性底线；10-bit 需编码器支持                                                                                                                                                                    |
+| `video.tonemap`      | `auto \| none \| bt2390 \| hable`              | `auto`          | 只影响 HDR 源；见 §4.3                                                                                                                                                                                     |
+| `video.advanced`     | object                                         | `{}`            | 仅白名单键，见 §4.4                                                                                                                                                                                        |
+| `audio.mode`         | `encode \| copy \| none`                       | `encode`        | `copy` 仅容器兼容时                                                                                                                                                                                        |
+| `audio.codec`        | `aac \| opus \| null`                          | `aac`           | `encode` 时必填；`copy`/`none` 时必须 null                                                                                                                                                                 |
+| `audio.channels`     | `source \| mono \| stereo`                     | `stereo`        | 仅 `encode`；`source` 不加 `-ac` 保持源声道；`mono`→`-ac 1`，`stereo`→`-ac 2`                                                                                                                              |
+| `audio.sample_rate`  | integer \| null                                | null            | 仅 `encode`；8000–192000 Hz；null 跟随源（不加 `-ar`）                                                                                                                                                     |
+| `audio.track`        | integer \| null                                | null（第 1 条） | 0-based 音轨序号，0–63；`audio.mode=none` 时不允许；越界在编译期报 `parameter_invalid`                                                                                                                     |
+| `audio.bitrate`      | integer \| null                                | 128000          | bps；`copy`/`none` 时必须 null                                                                                                                                                                             |
+| `container`          | `mp4 \| mkv \| webm`                           | `mp4`           | 与编码器/音频兼容                                                                                                                                                                                          |
+| `faststart`          | boolean                                        | mp4 为 `true`   | 仅 mp4 生效                                                                                                                                                                                                |
+| `subtitles`          | `none \| copy`                                 | `none`          | `copy` 仅兼容容器；不支持的轨显式拒绝                                                                                                                                                                      |
+| `trim.start_ms`      | integer                                        | 0               | ≥ 0                                                                                                                                                                                                        |
+| `trim.end_ms`        | integer \| null                                | null            | > start；≤ 源时长                                                                                                                                                                                          |
+| `target_size_mb`     | number \| null                                 | null            | 1–102400；与 `quality`、`bitrate` 互斥；见 §4.5                                                                                                                                                            |
 
 - 未知字段直接拒绝，不静默忽略。
 - 校验失败一次返回全部问题：`parameter_invalid`，`details.fields=[{field,reason}]`。
 - 输入可以省略字段；服务端先补默认值、展开 preset，再算 `params_hash`；`params_json` 存展开后的完整对象。
 - `quality` / `bitrate` / `target_size_mb` 三者最多一个非空；全空时使用编码器默认质量。
+- `video.mode: copy` 时视频流原样复制（`-c:v copy`），不生成滤镜；音频与裁剪照常应用；容器由源视频编码决定兼容性。界面新建页默认即直通，用户显式切到重编码才会压缩。
 
 ### 4.3 HDR 与 tonemap
 
@@ -475,21 +480,21 @@ media.fingerprint_sha256
 
 ### 4.7 源特征策略
 
-| 源特征                             | 策略                                                    | 警告/错误                                                     |
-| ---------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------- |
-| rotation                           | 按 `display_width/display_height` 缩放，默认 autorotate | 无                                                            |
-| HDR（PQ/HLG，或 BT.2020 + 10-bit） | 默认 tonemap 到 SDR；`none` 需显式                      | `hdr_tonemapped` / `hdr_tonemap_disabled` / `hdr_unsupported` |
-| VFR                                | 未指定 `fps` 时按 `avg_fps` 转 CFR；指定则用指定值      | `vfr_converted`                                               |
-| 奇数宽高 / 非方形像素              | `trunc(iw*sar/2)*2` 修正；默认不放大                    | `dimensions_adjusted`                                         |
-| 10-bit / 4:2:2                     | 默认输出 `yuv420p`；显式 `pixel_format` 才保留 10-bit   | `bit_depth_reduced`                                           |
-| 多音轨                             | 默认第一条，`audio.mode` 可 copy/encode/none            | `audio_tracks_dropped`                                        |
-| 字幕                               | 默认丢弃；`subtitles: copy` 仅兼容容器                  | `subtitles_dropped`                                           |
-| 分辨率                             | 短边语义；竖屏 1080p 仍是短边 1080；不放大              | 无                                                            |
-| trim                               | 毫秒；`-ss` 默认在 `-i` 前（快速定位，误差 ≤ 1 秒）     | 无                                                            |
+| 源特征                             | 策略                                                             | 警告/错误                                                     |
+| ---------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------- |
+| rotation                           | 按 `display_width/display_height` 缩放，默认 autorotate          | 无                                                            |
+| HDR（PQ/HLG，或 BT.2020 + 10-bit） | 默认 tonemap 到 SDR；`none` 需显式                               | `hdr_tonemapped` / `hdr_tonemap_disabled` / `hdr_unsupported` |
+| VFR                                | 未指定 `fps` 时按 `avg_fps` 转 CFR；指定则用指定值               | `vfr_converted`                                               |
+| 奇数宽高 / 非方形像素              | `trunc(iw*sar/2)*2` 修正；默认不放大                             | `dimensions_adjusted`                                         |
+| 10-bit / 4:2:2                     | 默认输出 `yuv420p`；显式 `pixel_format` 才保留 10-bit            | `bit_depth_reduced`                                           |
+| 多音轨                             | 默认第一条，`audio.track` 选择，`audio.mode` 可 copy/encode/none | `audio_tracks_dropped`（注明保留第几条）                      |
+| 字幕                               | 默认丢弃；`subtitles: copy` 仅兼容容器                           | `subtitles_dropped`                                           |
+| 分辨率                             | 短边语义；竖屏 1080p 仍是短边 1080；不放大                       | 无                                                            |
+| trim                               | 毫秒；`-ss` 默认在 `-i` 前（快速定位，误差 ≤ 1 秒）              | 无                                                            |
 
 ### 4.8 preset
 
-- 种子预设：`web-1080p`、`small-720p`、`high-quality-1080p`。
+- 种子预设：`web-1080p`、`small-720p`、`high-quality-1080p`、`web-1080p-hevc`、`wechat-720p`、`mobile-720p`、`tutorial-1080p`、`keep-quality-hevc`、`archive-4k`、`remux-mkv`。每次启动补齐缺失的内置预设并刷新其定义；用户改过的行不覆盖。
 - `--preset` 与 `--params`、`--params-file`、`--auto` 互斥。
 - 服务端把预设展开成完整参数后再算 `params_hash`；`--preset` 与等价的 `--params` 必须得到相同哈希。
 - 任务保存预设名与展开后的参数；之后修改预设不影响已创建任务。
@@ -554,8 +559,9 @@ ffbeacon info
   "version": "0.3.0",
   "commit": "e2205f4",
   "schema": 1,
-  "params_contract": 1,
+  "params_contract": 4,
   "seq": 412,
+  "web_assets": true,
   "server": {
     "url": "http://127.0.0.1:7701",
     "port": 7701,
@@ -736,8 +742,10 @@ ffbeacon raw --from-task <id> [--dry-run] [--timeout <s>]
 | GET    | `/api/media/:id/file`      | 任意          | 源文件，支持 `Range`                      |
 | GET    | `/api/media/:id/thumbnail` | 任意          | 源缩略图                                  |
 | POST   | `/api/raw`                 | **仅 Bearer** | 透传 ffmpeg / ffprobe，审计               |
+| GET    | `/api/tmp`                 | 任意          | 临时占用与上限（只读）                    |
 | POST   | `/api/tmp/cleanup`         | 任意          | 清理临时文件                              |
 | GET    | `/api/events`              | cookie        | SSE                                       |
+| ALL    | `/mcp`                     | **仅 Bearer** | MCP Streamable HTTP（§5.9）               |
 
 约定：
 
@@ -764,6 +772,8 @@ Last-Event-ID: <seq>
 - `GET /api/media/:id/thumbnail`：从源文件首帧（章节起点优先）生成 320px JPEG，缓存到 `data/cache/thumbs/<media_id>-<mtime>.jpg`；生成失败返回占位符并记 `thumbnail_failed` 警告，不阻塞列表。
 - `GET /api/tasks/:id/file`：仅 `done` 的 trial / render 可用，内容为输出文件，支持 `Range`，同时作为播放源与下载（下载时加 `Content-Disposition`）；文件已被清理返回 404 + `output_missing`。
 - 确认 / 拒绝必须来自界面会话：cookie + `Origin` 校验；Bearer 调用返回 `human_only`，这是 §1.4 权限矩阵的强制点。
+- `GET /api/tmp` 只读返回 `{used_bytes, limit_bytes}`，供清理弹窗先展示当前占用。
+- `GET /api/fs` 的 `roots`：Windows 先给桌面/文档/视频/下载/图片（同时探测 `Desktop` 与 `OneDrive\Desktop` 等重定向位置），再给存在的盘符；`entries` 目录优先、按数字感知 + 中文拼音自然序。文件夹探测结果由界面逐文件勾选（默认全选，可全不选），未勾选文件不进入试编码与“本次任务”。
 - `POST /api/tmp/cleanup` 请求体 `{mode: "retention" | "all"}`，默认 `retention`：每组保留最新一条 `done` trial，删除其余超过 24 小时的非 pin 条目、缺失对应任务的孤儿日志、已取消任务的半成品；`all` 额外删除 retention 会保留的条目，但被未完成 render 草稿引用的产物仍然保留。`running` / `queued` 的文件与 render 输出永不触碰。同一函数在启动与正常关闭时执行。
 
 ### 5.6 给人看的确认流
@@ -787,12 +797,35 @@ probe → suggest → trial → status/wait → show（含 verify）
 
 ### 5.8 ffmpeg 获取（一键安装）
 
-- 触发：界面设置 FFmpeg 组或 doctor 卡片在 `ffmpeg_missing` 时显示"获取 ffmpeg"；`POST /api/ffmpeg/install` 仅 cookie（人操作），同一时间只允许一个安装（并发请求返回 `state_conflict`）。
+- 触发：界面设置 FFmpeg 组或 doctor 卡片在 `ffmpeg_missing` 时显示"获取 ffmpeg"；`POST /api/ffmpeg/install` 仅 cookie（人操作），返回 202 与初始状态；同一时间只允许一个安装（并发请求返回 `state_conflict`）。当前实现仅 Windows（gyan.dev essentials 主源 + BtbN GitHub 备用源）。
 - 流程：按平台选官方发布构建（Windows 用 gyan.dev essentials zip）→ 下载 zip 与官方 `.sha256` → 本地校验，不符则删除临时包并报 `ffmpeg_install_failed`（details.stage=`checksum`）→ 解压出 `ffmpeg.exe` 与 `ffprobe.exe` 写入 `<数据目录>/ffmpeg/bin/`（先 `.download` 临时名再原子 rename，替换旧版本时旧文件改名 `.old` 后删除）→ 写 `VERSION` 标记 → 自动清空设置中被占用的 ffmpeg 路径并强制重测 doctor。
-- 进度：`GET /api/ffmpeg/install` 返回 `{stage: idle|downloading|verifying|extracting|done|error, percent?, error?}`，前端 500ms 轮询；同一状态也可从 doctor 视图推断。
+- 进度：`GET /api/ffmpeg/install`（鉴权后可读）返回 `{stage: idle|downloading|verifying|extracting|done|error, percent, version, error, updated_at}`，前端 500ms 轮询；同一状态也可从 doctor 视图推断。`version` 在 `done` 后为安装的构建版本。
 - 源可达性失败（主源与镜像都失败）报 `ffmpeg_install_failed`（details.stage=`download`，含各源错误）；sha256 校验文件缺失按 `checksum` 处理。安装过程不阻塞其他 API。
-- 成功后 ffmpeg 解析顺序中的"数据目录 `ffmpeg/bin/`"立即生效（无需重启，`ffmpeg-path.ts` 每次解析）；BYO 语义不变：配置路径优先，一键获取只是让"没有 ffmpeg 的机器"变成可用。
+- 成功后 ffmpeg 解析顺序中的"数据目录 `ffmpeg/bin/`"立即生效（无需重启，`ffmpeg-path.ts` 每次解析）：运行中的实例原地更新路径、清空指向已不存在文件的配置路径，并强制重测 doctor。BYO 语义不变：配置路径优先，一键获取只是让"没有 ffmpeg 的机器"变成可用。
 - 不做后台自动更新；已有安装时 doctor 只显示版本与"重新检测"，更新提示作为后续可选项。
+
+### 5.9 MCP
+
+- 端点：`POST/GET/DELETE /mcp`，MCP Streamable HTTP（JSON-RPC 2.0），只接受 `server.json` 的 Bearer token；会话通过 `mcp-session-id` 头延续，客户端可正常 `initialize → tools/list → tools/call`。
+- 工具（与 CLI 同名，能力注册表在 `packages/contract/src/mcp.ts`，防漂移测试逐项比对）：`probe`、`doctor`、`suggest`、`trial`、`status`、`show`、`log`、`verify`、`render`（仅建草稿）、`cancel`、`schema`。
+- 闸门：工具里没有 confirm / reject / pin / settings / ffmpeg 安装；`render` 只产生草稿，人必须在界面确认。工具描述只做说明，不承担强制。
+- 长任务立即返回 task id；轮询用 `status`/`show`，日志与校验复用同一条 REST 路径。返回体即 §1.2 的 envelope（`structuredContent` 同值）。
+- 审计：每次调用追加一行到 `<数据目录>/logs/mcp-audit.log`（时间、工具、客户端名、是否成功、错误码；不含路径与参数）。
+- 客户端配置示例（Claude Desktop / Qoder 等支持 Streamable HTTP 的客户端）：
+
+```json
+{
+  "mcpServers": {
+    "ffbeacon": {
+      "type": "streamableHttp",
+      "url": "http://127.0.0.1:7701/mcp",
+      "headers": { "Authorization": "Bearer <server.json 中的 token>" }
+    }
+  }
+}
+```
+
+- 无 AI 基线不变：MCP 与 CLI 只是入口，不装任何客户端也能完成全部人机流程。
 
 ## 6. 执行
 
@@ -800,20 +833,20 @@ probe → suggest → trial → status/wait → show（含 verify）
 
 纯函数 `compile(params, media, caps, paths) → {argv, warnings}`，无 IO、无时钟、可单测。
 
-| 规则     | 行为                                                                                                                |
-| -------- | ------------------------------------------------------------------------------------------------------------------- |
-| 输出路径 | `output == input` 直接拒绝；未显式 `overwrite` 时目标存在即拒绝                                                     |
-| 尺寸     | 奇数宽高按 `trunc(w*sar/2)*2` 修正并记 `dimensions_adjusted`                                                        |
-| 旋转     | 显示旋转 90°/270° 时交换目标宽高，并插入 `-autorotate` 默认行为说明                                                 |
-| 时间     | `trim.start_ms` / `trim.end_ms` 换算为输入侧 `-ss` / `-t`，不重编码前段                                             |
-| 视频     | 编码器、`-preset`、质量参数由能力快照决定；不支持的组合在编译期拒绝                                                 |
-| 位深     | 目标 10-bit 而编码器不支持时降到 8-bit 并记 `bit_depth_reduced`                                                     |
-| 色彩     | HDR 源且 `tonemap != none` 时插入 §4.3 滤镜链；否则透传元数据                                                       |
-| 音频     | 默认重编码为容器默认音频（mp4→aac，webm→opus）；`audio.mode=copy` 才复制；超出的轨道丢弃并记 `audio_tracks_dropped` |
-| 字幕     | `copy` / `none`；`copy` 仅 mkv                                                                                      |
-| 容器     | `faststart` 只对 mp4 加 `-movflags +faststart`                                                                      |
-| 目标体积 | 两遍：先 1080p/短样本估码率，再全片按目标码率编；容器不支持时降单遍                                                 |
-| 路径     | 所有路径按 argv 数组直传，从不过 shell                                                                              |
+| 规则     | 行为                                                                                                                                                                             |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 输出路径 | `output == input` 直接拒绝；未显式 `overwrite` 时目标存在即拒绝                                                                                                                  |
+| 尺寸     | 奇数宽高按 `trunc(w*sar/2)*2` 修正并记 `dimensions_adjusted`                                                                                                                     |
+| 旋转     | 显示旋转 90°/270° 时交换目标宽高，并插入 `-autorotate` 默认行为说明                                                                                                              |
+| 时间     | `trim.start_ms` / `trim.end_ms` 换算为输入侧 `-ss` / `-t`，不重编码前段                                                                                                          |
+| 视频     | 编码器、`-preset`、质量参数由能力快照决定；不支持的组合在编译期拒绝                                                                                                              |
+| 位深     | 目标 10-bit 而编码器不支持时降到 8-bit 并记 `bit_depth_reduced`                                                                                                                  |
+| 色彩     | HDR 源且 `tonemap != none` 时插入 §4.3 滤镜链；否则透传元数据                                                                                                                    |
+| 音频     | 默认重编码为容器默认音频（mp4→aac，webm→opus）；`audio.mode=copy` 才复制；`audio.track` 选择音轨，`channels/sample_rate` 控制 `-ac/-ar`；超出轨道丢弃并记 `audio_tracks_dropped` |
+| 字幕     | `copy` / `none`；`copy` 仅 mkv                                                                                                                                                   |
+| 容器     | `faststart` 只对 mp4 加 `-movflags +faststart`                                                                                                                                   |
+| 目标体积 | 两遍：先 1080p/短样本估码率，再全片按目标码率编；容器不支持时降单遍                                                                                                              |
+| 路径     | 所有路径按 argv 数组直传，从不过 shell                                                                                                                                           |
 
 `argv[0]` 取自已解析的 `ffmpeg_path`，不是字面量 `"ffmpeg"`。展示用转义串只用于 UI 与 `show`，永不回灌执行。
 
