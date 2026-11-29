@@ -18,6 +18,7 @@
 - **文档**：design §5.5 增加“探针结果只存事实、作业状态独立 hook、汇总单一实现”；plan 记录“部分完成”，列明未拆项。
 - **CLI 分层（架构切片）**：`cli/actions.ts` 只保留参数解析/调用/退出码（1476→1101）；纯文本渲染移到 `cli/print.ts`（341 行）；无 IO 格式化移到 `cli/format.ts` 并有单测。大文件架构规则写入 design §5.7。
 - 修正一处早前拆分耦合：`paramsSummary` 不再向 `paramsDraft` 借格式化，`formatKbps/formatSeconds` 归入 `lib/format.ts`。
+- **参数校验单一来源**：契约的边界错误新增可选 `limit`（`details.fields`）；`validateDraft` 只保留文本解析检查（空值/非数字），边界、兼容、互斥、trim 顺序全部交给 `expandParams`，经 `issueTextOf` 中文化（含 bps→kbps、Profile 可用列表）。新增 5 条 UI 校验测试。
 - 新增测试：构建标识格式/差异、目标体积偏差、批量汇总、CLI 格式化、组内排序。
 
 ## 明确保留的“历史兼容”（有真实旧数据保护）
@@ -28,7 +29,7 @@
 ## 未完成（下一轮候选）
 
 1. `cli/actions.ts` 打印器拆分：尝试过，辅助函数与打印器交错，已回退；需先补纯函数单测再拆。
-2. `validateDraft` 与契约规则合并为单一校验源（文案敏感，逐条对照）；`runner` 的测量职责外移到 metrics（先定义显式接口，再迁移）。
+2. `runner` 的测量职责外移到 metrics：先定义显式接口与进程/日志依赖，再迁移并补测试。
 3. `validateDraft` 重复契约规则（文案敏感，需逐条对照后再合并）。
 
 ## 进行中

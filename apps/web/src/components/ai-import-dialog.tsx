@@ -11,7 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Textarea } from '@/components/ui/textarea';
-import { issueText } from '../lib/fieldIssues';
+import { issueTextOf } from '../lib/fieldIssues';
 import {
   draftToInput,
   type ParamsDraft,
@@ -153,7 +153,7 @@ export function AiImportDialog({ base, onClose, onApply }: AiImportDialogProps) 
                       key={`${issue.field}:${issue.reason}`}
                       title={`${issue.field}: ${issue.reason}`}
                     >
-                      {issueText(issue.field, issue.reason)}
+                      {issueTextOf(issue)}
                     </li>
                   ))}
                 </ul>

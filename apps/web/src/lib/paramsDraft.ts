@@ -12,14 +12,13 @@ import {
   type ParamsInput,
   paramsInputIssues,
   QUALITY_DEFAULT,
-  QUALITY_MAX,
   type SubtitlesMode,
-  VIDEO_PROFILE_BY_CODEC,
   type VideoCodec,
   type VideoPixelFormat,
   type VideoResolution,
   type VideoSpeed,
 } from '@ffbeacon/contract';
+import { issueTextOf } from './fieldIssues';
 import { formatKbps, formatSeconds } from './format';
 
 /**
@@ -185,115 +184,73 @@ export function draftToInput(draft: ParamsDraft): ParamsInput {
 /** Mirrors the server rules that the UI can check without a round trip. */
 export function validateDraft(draft: ParamsDraft): DraftIssue[] {
   const issues: DraftIssue[] = [];
-  const copyMode = draft.mode === 'copy';
-  if (!copyMode) {
-    const qualityMax = QUALITY_MAX[draft.codec];
-    if (draft.mode === 'quality') {
-      const quality = parseWhole(draft.qualityText);
-      if (quality === null || quality > qualityMax) {
-        issues.push({
-          field: 'video.quality',
-          message: `CRF 需为 0–${qualityMax} 之间的整数（${CODEC_LABEL[draft.codec]}）`,
-        });
-      }
-    } else if (draft.mode === 'bitrate') {
-      const bitrate = toBps(draft.bitrateText);
-      if (bitrate === null || bitrate < 1000 || bitrate > 1_000_000_000) {
-        issues.push({ field: 'video.bitrate', message: '视频码率需为 1–1000000 kbps' });
-      }
-    } else {
-      const target = parseDecimal(draft.targetSizeText);
-      if (target === null || target < 1 || target > 102_400) {
-        issues.push({ field: 'target_size_mb', message: '目标体积需为 1–102400 MB' });
-      }
+  const add = (field: string, message: string): void => {
+    if (!issues.some((issue) => issue.field === field)) {
+      issues.push({ field, message });
     }
+  };
+  const filled = (text: string): boolean => text.trim() !== '';
 
-    if (draft.fpsText.trim() !== '') {
-      const fps = parseDecimal(draft.fpsText);
-      if (fps === null || fps < 0.1 || fps > 240) {
-        issues.push({ field: 'video.fps', message: '帧率需在 0.1–240 之间' });
-      }
+  // Text-format checks only: the draft stores strings, and an unparsable value
+  // would otherwise be silently coerced to "use the default".
+  if (draft.mode === 'quality') {
+    if (parseWhole(draft.qualityText) === null) {
+      add('video.quality', 'CRF 需为整数');
     }
-
-    const gop = optionalInt(
-      draft.advanced.gopText,
-      1,
-      100_000,
-      'video.advanced.gop',
-      'GOP 需为 1–100000 的整数',
-    );
-    if (gop) {
-      issues.push(gop);
+  } else if (draft.mode === 'bitrate') {
+    if (!filled(draft.bitrateText)) {
+      add('video.bitrate', '请填写目标码率');
+    } else if (toBps(draft.bitrateText) === null) {
+      add('video.bitrate', '目标码率需为数字（kbps）');
     }
-    const bframes = optionalInt(
-      draft.advanced.bframesText,
-      0,
-      16,
-      'video.advanced.bframes',
-      'B 帧需为 0–16 的整数',
-    );
-    if (bframes) {
-      issues.push(bframes);
+  } else if (draft.mode === 'target') {
+    if (!filled(draft.targetSizeText)) {
+      add('target_size_mb', '请填写目标体积');
+    } else if (parseDecimal(draft.targetSizeText) === null) {
+      add('target_size_mb', '目标体积需为数字（MB）');
     }
-    const refs = optionalInt(
-      draft.advanced.refsText,
-      1,
-      16,
-      'video.advanced.refs',
-      '参考帧需为 1–16 的整数',
-    );
-    if (refs) {
-      issues.push(refs);
+  }
+  if (filled(draft.fpsText) && parseDecimal(draft.fpsText) === null) {
+    add('video.fps', '帧率需为数字');
+  }
+  const advancedInts = [
+    ['video.advanced.gop', 'GOP', draft.advanced.gopText],
+    ['video.advanced.bframes', 'B 帧', draft.advanced.bframesText],
+    ['video.advanced.refs', '参考帧', draft.advanced.refsText],
+  ] as const;
+  for (const [field, label, text] of advancedInts) {
+    if (filled(text) && parseWhole(text) === null) {
+      add(field, `${label} 需为整数`);
     }
-    for (const [key, value] of Object.entries({
-      profile: draft.advanced.profile,
-      level: draft.advanced.level,
-      tune: draft.advanced.tune,
-    })) {
-      if (value.length > 32) {
-        issues.push({ field: `video.advanced.${key}`, message: '最长为 32 个字符' });
-      }
+  }
+  if (draft.audioMode === 'encode') {
+    if (filled(draft.audioBitrateText) && toBps(draft.audioBitrateText) === null) {
+      add('audio.bitrate', '音频码率需为数字（kbps）');
     }
-    const profile = draft.advanced.profile.trim();
-    if (profile !== '' && !VIDEO_PROFILE_BY_CODEC[draft.codec].includes(profile)) {
-      issues.push({
-        field: 'video.advanced.profile',
-        message: `${CODEC_LABEL[draft.codec]} 可用：${VIDEO_PROFILE_BY_CODEC[draft.codec].slice(0, 5).join(' / ')}${VIDEO_PROFILE_BY_CODEC[draft.codec].length > 5 ? ' 等' : ''}`,
-      });
+    if (filled(draft.audioSampleRateText) && parseWhole(draft.audioSampleRateText) === null) {
+      add('audio.sample_rate', '采样率需为整数（Hz）');
     }
-    if (draft.advanced.tune.trim() !== '' && draft.codec !== 'h264' && draft.codec !== 'hevc') {
-      issues.push({ field: 'video.advanced.tune', message: 'Tune 仅支持 H.264 / H.265' });
-    }
+  }
+  if (filled(draft.audioTrackText) && parseWhole(draft.audioTrackText) === null) {
+    add('audio.track', '音轨序号需为整数');
+  }
+  if (filled(draft.trimStartText) && toMs(draft.trimStartText) === null) {
+    add('trim.start_ms', '开始时间需为非负秒数');
+  }
+  if (filled(draft.trimEndText) && toMs(draft.trimEndText) === null) {
+    add('trim.end_ms', '结束时间需为非负秒数');
   }
 
-  if (draft.audioMode === 'encode' && draft.audioBitrateText.trim() !== '') {
-    const bitrate = toBps(draft.audioBitrateText);
-    if (bitrate === null || bitrate < 1000 || bitrate > 1_000_000) {
-      issues.push({ field: 'audio.bitrate', message: '音频码率需为 1–1000 kbps' });
+  // Policy (bounds, compatibility, exclusivity, trim order) has one source:
+  // the same expansion the server runs. The UI only localizes the reasons.
+  const expanded = expandParams(draftToInput(draft));
+  if (!expanded.ok) {
+    for (const issue of expanded.fields) {
+      if (issues.some((existing) => existing.field === issue.field)) {
+        continue;
+      }
+      issues.push({ field: issue.field, message: issueTextOf(issue) });
     }
-  }
-  if (draft.audioMode === 'encode' && draft.audioSampleRateText.trim() !== '') {
-    const rate = parseWhole(draft.audioSampleRateText);
-    if (rate === null || rate < 8000 || rate > 192_000) {
-      issues.push({ field: 'audio.sample_rate', message: '采样率需为 8000–192000 Hz' });
-    }
-  }
-  if (draft.audioTrackText.trim() !== '') {
-    const track = parseWhole(draft.audioTrackText);
-    if (track === null || track > 63) {
-      issues.push({ field: 'audio.track', message: '音轨序号需为 0–63 的整数' });
-    }
-  }
-
-  const start = draft.trimStartText.trim() === '' ? 0 : toMs(draft.trimStartText);
-  const end = draft.trimEndText.trim() === '' ? null : toMs(draft.trimEndText);
-  if (start === null || start < 0 || start > 86_400_000) {
-    issues.push({ field: 'trim.start_ms', message: '开始时间需为非负秒数' });
-  }
-  if (draft.trimEndText.trim() !== '' && (end === null || end < 0 || end > 86_400_000)) {
-    issues.push({ field: 'trim.end_ms', message: '结束时间需为非负秒数' });
-  } else if (start !== null && end !== null && end <= start) {
-    issues.push({ field: 'trim.end_ms', message: '结束时间需晚于开始时间' });
   }
 
   return issues;
@@ -641,7 +598,7 @@ function compactAdvanced(draft: ParamsDraft): Record<string, string | number> {
   return advanced;
 }
 
-function optionalInt(
+function _optionalInt(
   text: string,
   min: number,
   max: number,

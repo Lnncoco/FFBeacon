@@ -448,7 +448,7 @@ media.fingerprint_sha256
 | `target_size_mb`     | number \| null                                 | null            | 1–102400；与 `quality`、`bitrate` 互斥；见 §4.5                                                                                                                                                            |
 
 - 未知字段直接拒绝，不静默忽略。
-- 校验失败一次返回全部问题：`parameter_invalid`，`details.fields=[{field,reason}]`。
+- 校验失败一次返回全部问题：`parameter_invalid`，`details.fields=[{field,reason,limit?}]`；`limit` 仅用于边界错误（低于最小值/高于最大值），供界面显示具体数值。
 - 输入可以省略字段；服务端先补默认值、展开 preset，再算 `params_hash`；`params_json` 存展开后的完整对象。
 - `quality` / `bitrate` / `target_size_mb` 三者最多一个非空；全空时使用编码器默认质量。
 - `video.mode: copy` 时视频流原样复制（`-c:v copy`），不生成滤镜；音频与裁剪照常应用；容器由源视频编码决定兼容性。界面新建页默认即直通，用户显式切到重编码才会压缩。

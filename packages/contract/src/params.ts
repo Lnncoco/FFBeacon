@@ -236,6 +236,8 @@ export type ExpandedParams = z.infer<typeof expandedParamsSchema>;
 export interface ParamsFieldIssue {
   field: string;
   reason: string;
+  /** The rejected bound for below_minimum / above_maximum; display-only. */
+  limit?: number;
 }
 
 export interface ParamsContext {
@@ -512,6 +514,8 @@ function zodParamsFields(error: { issues: readonly unknown[] }): ParamsFieldIssu
       path?: Array<string | number | symbol>;
       keys?: string[];
       message?: string;
+      minimum?: number;
+      maximum?: number;
     };
     const path = (issue.path ?? []).map(String).join('.');
     if (issue.code === 'unrecognized_keys' && Array.isArray(issue.keys)) {
@@ -520,7 +524,13 @@ function zodParamsFields(error: { issues: readonly unknown[] }): ParamsFieldIssu
       }
       continue;
     }
-    fields.push({ field: path === '' ? 'params' : path, reason: reasonFor(issue.code) });
+    const field = path === '' ? 'params' : path;
+    const limit = issue.code === 'too_small' ? issue.minimum : issue.maximum;
+    fields.push(
+      limit === undefined || typeof limit !== 'number'
+        ? { field, reason: reasonFor(issue.code) }
+        : { field, reason: reasonFor(issue.code), limit },
+    );
   }
   return fields;
 }

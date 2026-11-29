@@ -11,48 +11,48 @@ serve → 界面/CLI 拖入源 → probe → suggest 三档 或 显式参数/pre
 → 队列执行 → 进度/日志 → 取消 → 渲染草稿 → 人确认 → 执行 → verify → 产物入库
 ```
 
-| 能力                    | 状态 | 说明                                                                                                                             |
-| ----------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------------- |
-| 单实例、端口、token     | 完成 | 回环、cookie、Origin 校验、端口回退                                                                                              |
-| probe / 媒体缓存        | 完成 | 归一化事实 + 缩略图；HDR 事实含 mastering/CLL                                                                                    |
-| doctor                  | 完成 | 编码器/滤镜/硬件，单帧验证，24h 缓存                                                                                             |
-| suggest / trial --auto  | 完成 | 三档候选与预估（质量/目标体积）；去重键含 suggest 版本                                                                           |
-| inspect / guide         | 完成 | 只读深视图；guide 由 ffmpeg.md 生成并随构建嵌入                                                                                  |
-| trial                   | 完成 | 显式参数、preset、--auto、去重、组、并发槽位、--metrics                                                                          |
-| 参数契约 v2             | 完成 | tonemap、target_size_mb、advanced 白名单；契约版本 2                                                                             |
-| 直通复制                | 完成 | `video.mode=copy`；契约 4 / 编译器 4；新建页默认直通（2026-11-29）                                                               |
-| 内置预设扩充            | 完成 | 10 个种子预设（平台/教程/归档/省体积/直通）；启动补齐并刷新                                                                      |
-| HDR tonemap             | 完成 | auto/bt2390/hable/none；滤镜缺失 → filter_missing                                                                                |
-| 目标体积两遍            | 完成 | 码率推导、两遍执行、target_missed 判定                                                                                           |
-| from-trial 重算         | 完成 | derived_params_hash 审计；源变 → media_changed                                                                                   |
-| 产物事实入库            | 完成 | done 后 probe 输出，写 output_media_id                                                                                           |
-| render 草稿 + 确认      | 完成 | params_hash 绑定、一次性、cookie-only                                                                                            |
-| runner                  | 完成 | -progress、进程树终止、日志、超时、child_pid 持久化与收割                                                                        |
-| 中断与重试              | 完成 | 重启残留 → failed(interrupted)；无自动重试                                                                                       |
-| verify                  | 完成 | 逐项 pass/warn/fail；faststart、可读、目标偏差                                                                                   |
-| metrics                 | 完成 | --metrics 开关；SSIM/PSNR 300s 预算；计入去重指纹                                                                                |
-| raw                     | 完成 | 透传 + 审计日志                                                                                                                  |
-| 预设                    | 完成 | 内置预设 + 界面/REST 增删改；内置不可改删；名称不区分大小写                                                                      |
-| pin                     | 完成 | pinned 字段、界面固定/取消；清理跳过固定产物                                                                                     |
-| 设置                    | 完成 | 白名单键、restart_required 提示                                                                                                  |
-| SSE / 日志分页          | 完成 | snapshot + 增量                                                                                                                  |
-| 界面（M4）              | 完成 | 场景式新建、History 路由、密集批表、浅色默认、自动三档入口                                                                       |
-| UI 暴露收口             | 完成 | M7：目标体积/指标入口、参数摘要、guide/doctor 入口、文案修正（2026-11-29）                                                       |
-| 单二进制                | 完成 | build:exe；web 与 guide 嵌入；exe 冒烟通过（/、/guide、contract 3）                                                              |
-| 探测与缓存              | 完成 | 采样指纹；旧指纹只重算哈希不重跑 ffprobe；UNC 60s 超时；批次并发 6                                                               |
-| 目录与批量排序          | 完成 | `Intl.Collator`：数字感知 + 中文拼音序，目录优先；不绑定具体目录                                                                 |
-| 代码去债（职责/数据流） | 部分 | 勾选解耦、重复合并、死代码清理、App/选择器拆分、TaskDialog hooks、CLI 呈现/格式化分层完成；validateDraft 单源、runner 测量待后续 |
-| 批量勾选                | 完成 | 文件夹探测默认全选，可逐条取消/全不选；仅勾选文件进入预览、入队与“本次任务”（2026-11-29）                                        |
-| 选择器快捷目录          | 完成 | 桌面/文档/视频/下载/图片（含 OneDrive 重定向），盘符列在其后                                                                     |
-| 临时文件                | 完成 | 队列清理入口；`GET /api/tmp` 展示占用与上限；固定产物保留                                                                        |
-| 无 web 降级             | 完成 | 资产缺失仍启动；`/` 占位页（200）；`web_assets:false`；不自动开窗（2026-11-29）                                                  |
-| core 更名               | 完成 | `apps/core`（`@ffbeacon/core`），脚本/文档一次迁移（2026-11-29）                                                                 |
-| ffmpeg 一键获取         | 完成 | 源+镜像探测、sha256、原子替换、免重启；仅 Windows（2026-11-29）                                                                  |
-| 桌面窗口形态            | 完成 | Edge/Chrome `--app` 窗口，回退默认浏览器；`FFBEACON_OPEN=browser` 强制浏览器                                                     |
-| MCP 适配                | 完成 | `/mcp` Streamable HTTP；11 工具；防漂移测试；mcp-audit.log（2026-11-29）                                                         |
-| 发布检查                | 完成 | `bun run smoke`（exe/source/`--no-ffmpeg`/`--sample`）：契约、界面、指南、缺 ffmpeg、probe→trial→verify→草稿                     |
-| ffmpeg 缺失引导         | 完成 | 横幅“一键获取”+ 设置卡片三态轮询；`smoke --no-ffmpeg` 验证启动不受影响                                                           |
-| 视觉升级（M9）          | 完成 | 队列概览+批量选择、新建三步、空状态入口、间距/标题统一（2026-11-29）                                                             |
+| 能力                    | 状态 | 说明                                                                                                            |
+| ----------------------- | ---- | --------------------------------------------------------------------------------------------------------------- |
+| 单实例、端口、token     | 完成 | 回环、cookie、Origin 校验、端口回退                                                                             |
+| probe / 媒体缓存        | 完成 | 归一化事实 + 缩略图；HDR 事实含 mastering/CLL                                                                   |
+| doctor                  | 完成 | 编码器/滤镜/硬件，单帧验证，24h 缓存                                                                            |
+| suggest / trial --auto  | 完成 | 三档候选与预估（质量/目标体积）；去重键含 suggest 版本                                                          |
+| inspect / guide         | 完成 | 只读深视图；guide 由 ffmpeg.md 生成并随构建嵌入                                                                 |
+| trial                   | 完成 | 显式参数、preset、--auto、去重、组、并发槽位、--metrics                                                         |
+| 参数契约 v2             | 完成 | tonemap、target_size_mb、advanced 白名单；契约版本 2                                                            |
+| 直通复制                | 完成 | `video.mode=copy`；契约 4 / 编译器 4；新建页默认直通（2026-11-29）                                              |
+| 内置预设扩充            | 完成 | 10 个种子预设（平台/教程/归档/省体积/直通）；启动补齐并刷新                                                     |
+| HDR tonemap             | 完成 | auto/bt2390/hable/none；滤镜缺失 → filter_missing                                                               |
+| 目标体积两遍            | 完成 | 码率推导、两遍执行、target_missed 判定                                                                          |
+| from-trial 重算         | 完成 | derived_params_hash 审计；源变 → media_changed                                                                  |
+| 产物事实入库            | 完成 | done 后 probe 输出，写 output_media_id                                                                          |
+| render 草稿 + 确认      | 完成 | params_hash 绑定、一次性、cookie-only                                                                           |
+| runner                  | 完成 | -progress、进程树终止、日志、超时、child_pid 持久化与收割                                                       |
+| 中断与重试              | 完成 | 重启残留 → failed(interrupted)；无自动重试                                                                      |
+| verify                  | 完成 | 逐项 pass/warn/fail；faststart、可读、目标偏差                                                                  |
+| metrics                 | 完成 | --metrics 开关；SSIM/PSNR 300s 预算；计入去重指纹                                                               |
+| raw                     | 完成 | 透传 + 审计日志                                                                                                 |
+| 预设                    | 完成 | 内置预设 + 界面/REST 增删改；内置不可改删；名称不区分大小写                                                     |
+| pin                     | 完成 | pinned 字段、界面固定/取消；清理跳过固定产物                                                                    |
+| 设置                    | 完成 | 白名单键、restart_required 提示                                                                                 |
+| SSE / 日志分页          | 完成 | snapshot + 增量                                                                                                 |
+| 界面（M4）              | 完成 | 场景式新建、History 路由、密集批表、浅色默认、自动三档入口                                                      |
+| UI 暴露收口             | 完成 | M7：目标体积/指标入口、参数摘要、guide/doctor 入口、文案修正（2026-11-29）                                      |
+| 单二进制                | 完成 | build:exe；web 与 guide 嵌入；exe 冒烟通过（/、/guide、contract 3）                                             |
+| 探测与缓存              | 完成 | 采样指纹；旧指纹只重算哈希不重跑 ffprobe；UNC 60s 超时；批次并发 6                                              |
+| 目录与批量排序          | 完成 | `Intl.Collator`：数字感知 + 中文拼音序，目录优先；不绑定具体目录                                                |
+| 代码去债（职责/数据流） | 部分 | 勾选解耦、重复合并、死代码清理、App/选择器拆分、TaskDialog hooks、CLI 分层、参数校验单源完成；runner 测量待后续 |
+| 批量勾选                | 完成 | 文件夹探测默认全选，可逐条取消/全不选；仅勾选文件进入预览、入队与“本次任务”（2026-11-29）                       |
+| 选择器快捷目录          | 完成 | 桌面/文档/视频/下载/图片（含 OneDrive 重定向），盘符列在其后                                                    |
+| 临时文件                | 完成 | 队列清理入口；`GET /api/tmp` 展示占用与上限；固定产物保留                                                       |
+| 无 web 降级             | 完成 | 资产缺失仍启动；`/` 占位页（200）；`web_assets:false`；不自动开窗（2026-11-29）                                 |
+| core 更名               | 完成 | `apps/core`（`@ffbeacon/core`），脚本/文档一次迁移（2026-11-29）                                                |
+| ffmpeg 一键获取         | 完成 | 源+镜像探测、sha256、原子替换、免重启；仅 Windows（2026-11-29）                                                 |
+| 桌面窗口形态            | 完成 | Edge/Chrome `--app` 窗口，回退默认浏览器；`FFBEACON_OPEN=browser` 强制浏览器                                    |
+| MCP 适配                | 完成 | `/mcp` Streamable HTTP；11 工具；防漂移测试；mcp-audit.log（2026-11-29）                                        |
+| 发布检查                | 完成 | `bun run smoke`（exe/source/`--no-ffmpeg`/`--sample`）：契约、界面、指南、缺 ffmpeg、probe→trial→verify→草稿    |
+| ffmpeg 缺失引导         | 完成 | 横幅“一键获取”+ 设置卡片三态轮询；`smoke --no-ffmpeg` 验证启动不受影响                                          |
+| 视觉升级（M9）          | 完成 | 队列概览+批量选择、新建三步、空状态入口、间距/标题统一（2026-11-29）                                            |
 
 计划里凡标"未做"的，界面不应提前暴露入口。
 

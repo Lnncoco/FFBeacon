@@ -1,4 +1,4 @@
-import type { ParamsFieldIssue } from '@ffbeacon/contract';
+import { type ParamsFieldIssue, VIDEO_PROFILE_BY_CODEC, type VideoCodec } from '@ffbeacon/contract';
 
 /** Field paths the contract accepts, so a rejection names the field in Chinese. */
 const FIELD_LABEL: Record<string, string> = {
@@ -24,6 +24,9 @@ const FIELD_LABEL: Record<string, string> = {
   'audio.mode': '音频模式',
   'audio.codec': '音频编码',
   'audio.bitrate': '音频码率',
+  'audio.channels': '声道',
+  'audio.sample_rate': '采样率',
+  'audio.track': '音轨',
   faststart: 'faststart',
   subtitles: '字幕',
   'trim.start_ms': '开始时间',
@@ -53,24 +56,64 @@ const REASON_LABEL: Record<string, string> = {
   end_exceeds_source_duration: '结束时间超出源时长',
 };
 
-export function issueText(field: string, reason: string): string {
+const CODEC_SUFFIX: Record<string, string> = {
+  h264: 'H.264',
+  hevc: 'H.265',
+  av1: 'AV1',
+  vp9: 'VP9',
+};
+
+const TEXT_LIMIT_FIELDS = new Set([
+  'video.advanced.profile',
+  'video.advanced.level',
+  'video.advanced.tune',
+]);
+
+function formatLimit(field: string, limit: number): string {
+  const value = String(Number(limit.toFixed(3)));
+  if (field.endsWith('.bitrate')) {
+    return `${String(Number((limit / 1000).toFixed(3)))} kbps`;
+  }
+  if (field === 'audio.sample_rate') {
+    return `${value} Hz`;
+  }
+  if (TEXT_LIMIT_FIELDS.has(field)) {
+    return `${value} 个字符`;
+  }
+  return value;
+}
+
+export function issueText(field: string, reason: string, limit?: number): string {
   const fieldName = FIELD_LABEL[field] ?? field;
+  if (limit !== undefined && (reason === 'below_minimum' || reason === 'above_maximum')) {
+    const bound = formatLimit(field, limit);
+    return `${fieldName}：需 ${reason === 'below_minimum' ? '≥' : '≤'} ${bound}`;
+  }
   const mapped = REASON_LABEL[reason];
   if (mapped !== undefined) {
     return `${fieldName}：${mapped}`;
   }
-  if (reason.startsWith('above_') && reason.includes('_for_')) {
-    return `${fieldName}：超出该编码上限`;
+  const codecBound = /^above_(\d+)_for_([a-z0-9]+)$/.exec(reason);
+  if (codecBound) {
+    const codec = CODEC_SUFFIX[codecBound[2] ?? ''] ?? codecBound[2];
+    return `${fieldName}：需 ≤ ${codecBound[1]}（${codec}）`;
   }
   if (reason.startsWith('incompatible_with_')) {
     return `${fieldName}：与所选组合不兼容`;
   }
   if (reason.startsWith('not_supported_by_')) {
-    return `${fieldName}：该编码不支持此值`;
+    const codecKey = reason.slice('not_supported_by_'.length);
+    const codec = CODEC_SUFFIX[codecKey] ?? '该编码';
+    const profiles = VIDEO_PROFILE_BY_CODEC[codecKey as VideoCodec];
+    if (field === 'video.advanced.profile' && profiles !== undefined) {
+      const list = profiles.slice(0, 5).join(' / ');
+      return `${fieldName}：${codec} 可用 ${list}${profiles.length > 5 ? ' 等' : ''}`;
+    }
+    return `${fieldName}：${codec} 不支持此值`;
   }
   return `${fieldName}：${reason}`;
 }
 
 export function issueTextOf(issue: ParamsFieldIssue): string {
-  return issueText(issue.field, issue.reason);
+  return issueText(issue.field, issue.reason, issue.limit);
 }
