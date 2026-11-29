@@ -204,7 +204,7 @@ app.ts ─> routes/ ─> service/ ─> repo/ ─> db.ts
 - 新端点 = contract schema + `routes/x.ts` + `service/x.ts`（需要持久化再加 `repo/x.ts`）+ 测试；不准直接写进 `app.ts`。
 - 新业务规则只进 `service/`；route 里出现 `if` 业务分支即为越界。
 - 新 ffmpeg 参数映射只进 `packages/ffmpeg`；不得在 service 里拼 argv。
-- 新 UI 状态进 `lib/` 的 hook 或纯函数；不引入全局 store。
+- 新 UI 状态进 `lib/` 的 hook 或纯函数；不引入全局 store。探针结果只存事实，勾选/筛选等作业级状态放独立 hook（如 `useSourceSelection`）；批量汇总只有一个实现（`summarizeItems`），组件内不重复累加。
 - 新基础设施文件放 `server/*.ts`，只做一件事；需要协调两块业务时应下沉为 service。
 - 测试放在各包的 `test/`，文件名与被测模块对应。
 
