@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
+import { isProbing, type MediaState } from '../hooks/useMediaProbe';
 import {
   ApiError,
   apiFieldIssues,
@@ -41,7 +42,6 @@ import {
   validateDraft,
 } from '../lib/paramsDraft';
 import { describeExpanded } from '../lib/paramsSummary';
-import { isProbing, type MediaState } from '../lib/useMediaProbe';
 import { AiImportDialog } from './ai-import-dialog';
 import { AutoSuggestDialog } from './auto-suggest-dialog';
 import { ConfirmDialog } from './confirm-dialog';

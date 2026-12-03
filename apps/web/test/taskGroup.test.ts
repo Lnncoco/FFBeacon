@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import type { TaskSummary } from '@ffbeacon/contract';
-import { orderGroupTasks } from '../src/lib/useTaskGroup';
+import { orderGroupTasks } from '../src/hooks/useTaskGroup';
 
 function summary(id: string, createdAt: string): TaskSummary {
   return {

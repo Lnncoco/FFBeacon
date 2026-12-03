@@ -1,5 +1,5 @@
 import type { Context } from 'hono';
-import { AppError } from './errors';
+import { AppError } from '../infra/errors';
 
 /** Structural view of a Zod error; the app package does not depend on zod. */
 export interface IssueLike {

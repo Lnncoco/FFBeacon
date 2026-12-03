@@ -1,8 +1,8 @@
 import { okEnvelope, renderRequestSchema } from '@ffbeacon/contract';
 import type { Context } from 'hono';
+import { currentBuild } from '../../infra/build';
+import { AppError } from '../../infra/errors';
 import type { ServerContext } from '../app';
-import { currentBuild } from '../build';
-import { AppError } from '../errors';
 import { json, readJsonBody, zodFields } from '../reply';
 import { loadCapabilitySnapshot } from '../service/doctor';
 import { createRenderDraft, type RenderRuntime } from '../service/render';

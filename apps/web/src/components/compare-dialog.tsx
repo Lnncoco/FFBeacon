@@ -175,6 +175,16 @@ export function CompareDialog({
   const smallestBytes = comparable && sizeValues.length > 1 ? Math.min(...sizeValues) : null;
   const hasWarnings = columns.some((column) => column.warnings.length > 0);
   const hasErrors = columns.some((column) => column.errorCode !== null);
+  const sourceDetail = useMemo(() => {
+    for (const column of columns) {
+      const item = details.get(column.id);
+      if (item?.media) {
+        return item.media;
+      }
+    }
+    return null;
+  }, [columns, details]);
+  const sourceBytes = sourceDetail?.facts.size ?? null;
   const candidateLabel =
     candidate === null ? null : (columns.find((column) => column.id === candidate)?.label ?? null);
 
@@ -296,6 +306,29 @@ export function CompareDialog({
                 条；其余可在同组列表打开。
               </p>
             ) : null}
+            {sourceDetail !== null ? (
+              <div className="mb-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 rounded-lg border bg-muted/30 px-4 py-2.5 text-meta">
+                <span className="font-medium text-foreground">原片基准</span>
+                <span className="font-mono text-muted-foreground">
+                  {sourceDetail.facts.display_width !== null &&
+                  sourceDetail.facts.display_height !== null
+                    ? `${sourceDetail.facts.display_width}×${sourceDetail.facts.display_height}`
+                    : '—'}
+                </span>
+                <span className="font-mono text-muted-foreground">
+                  {sourceDetail.facts.video_codec ?? '—'} · {sourceDetail.facts.pix_fmt ?? '—'}
+                </span>
+                <span className="font-mono text-muted-foreground">
+                  {sourceDetail.facts.bitrate === null
+                    ? '码率 —'
+                    : `${Math.round(sourceDetail.facts.bitrate / 1000)} kbps`}
+                </span>
+                <span className="font-mono font-medium text-foreground">
+                  {sourceBytes === null ? '体积 —' : formatBytes(sourceBytes)}
+                </span>
+                {sourceDetail.facts.hdr ? <Pill tone="warn">HDR 原片</Pill> : null}
+              </div>
+            ) : null}
             <div
               className="grid items-start gap-x-2 gap-y-0"
               style={{
@@ -379,11 +412,30 @@ export function CompareDialog({
               </Row>
 
               <Row label="体积">
-                {columns.map((column) => (
-                  <Cell key={column.id} mono>
-                    {column.outputBytes === null ? <Dash /> : formatBytes(column.outputBytes)}
-                  </Cell>
-                ))}
+                {columns.map((column) => {
+                  const delta =
+                    column.outputBytes !== null && sourceBytes !== null && sourceBytes > 0
+                      ? Math.round(((column.outputBytes - sourceBytes) / sourceBytes) * 100)
+                      : null;
+                  return (
+                    <Cell key={column.id} mono>
+                      {column.outputBytes === null ? (
+                        <Dash />
+                      ) : (
+                        <span className="inline-flex flex-wrap items-baseline gap-1.5">
+                          <span>{formatBytes(column.outputBytes)}</span>
+                          {delta !== null ? (
+                            <span
+                              className={`text-2xs ${delta <= 0 ? 'text-success' : 'text-warning'}`}
+                            >
+                              ({delta > 0 ? `+${delta}%` : `${delta}%`})
+                            </span>
+                          ) : null}
+                        </span>
+                      )}
+                    </Cell>
+                  );
+                })}
               </Row>
 
               <Row label="实际码率">
@@ -608,15 +660,31 @@ function Preview({
   if (playing) {
     return (
       <div className="stage">
-        {/* biome-ignore lint/a11y/useMediaCaption: local trial artifact has no caption track */}
-        <video
-          className="absolute inset-0 h-full w-full object-contain"
-          controls
-          autoPlay
-          preload="metadata"
-          poster={taskThumbnailUrl(column.id)}
-          src={taskFileUrl(column.id)}
-        />
+        {broken ? (
+          <div className="relative h-full w-full">
+            <img
+              className="h-full w-full object-contain"
+              src={taskThumbnailUrl(column.id)}
+              alt={`${column.label} 缩略图`}
+            />
+            <span className="absolute inset-x-2 bottom-2 rounded bg-black/75 px-2 py-1 text-center text-2xs text-white/90">
+              浏览器无法直播此编码/封装，请点右上角「返回任务」查看文件位置
+            </span>
+          </div>
+        ) : (
+          <>
+            {/* biome-ignore lint/a11y/useMediaCaption: local trial artifact has no caption track */}
+            <video
+              className="absolute inset-0 h-full w-full object-contain"
+              controls
+              autoPlay
+              preload="metadata"
+              poster={taskThumbnailUrl(column.id)}
+              src={taskFileUrl(column.id)}
+              onError={onBroken}
+            />
+          </>
+        )}
       </div>
     );
   }

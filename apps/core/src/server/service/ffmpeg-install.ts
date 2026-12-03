@@ -11,7 +11,7 @@ import {
 import { basename, join } from 'node:path';
 import { type ErrorInfo, type FfmpegInstallState, makeError } from '@ffbeacon/contract';
 import { parseFfmpegVersion } from '@ffbeacon/ffmpeg';
-import { AppError } from '../errors';
+import { AppError } from '../../infra/errors';
 
 /**
  * One-click ffmpeg fetch (docs/spec.md §5.8).

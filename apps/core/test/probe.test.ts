@@ -1,8 +1,8 @@
 import type { Database } from 'bun:sqlite';
 import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
+import { AppError } from '../src/infra/errors';
 import { openDatabase } from '../src/server/db';
-import { AppError } from '../src/server/errors';
 import { type ProbeFileStat, type ProbeIo, probeMedia } from '../src/server/service/probe';
 import { cleanupAll, tempDir } from './support';
 

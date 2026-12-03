@@ -5,9 +5,9 @@ import {
   type TaskSummary,
 } from '@ffbeacon/contract';
 import type { Context } from 'hono';
+import { AppError } from '../../infra/errors';
 import type { ServerContext } from '../app';
 import { readMeta } from '../db';
-import { AppError } from '../errors';
 import { getOldestTaskSeq, listRecentTasks, listTasks, toTaskSummary } from '../repo/tasks';
 import type { EventBus } from '../sse';
 

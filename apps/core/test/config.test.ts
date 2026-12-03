@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configSchema, DEFAULT_CONFIG } from '@ffbeacon/contract';
-import { loadConfig } from '../src/server/config';
-import { dataPaths, resolveDataDir } from '../src/server/paths';
+import { loadConfig } from '../src/infra/config';
+import { dataPaths, resolveDataDir } from '../src/infra/paths';
 
 const cleanups: Array<() => void> = [];
 

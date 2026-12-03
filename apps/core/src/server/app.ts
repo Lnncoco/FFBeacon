@@ -30,6 +30,7 @@ import {
   type Warning,
 } from '@ffbeacon/contract';
 import { type Context, Hono, type MiddlewareHandler } from 'hono';
+import { AppError } from '../infra/errors';
 import { handleMcpRequest } from '../mcp/server';
 import {
   hasValidSession,
@@ -40,7 +41,6 @@ import {
   sessionCookieHeader,
 } from './auth';
 import { readCounts, readMeta } from './db';
-import { AppError } from './errors';
 import { json } from './reply';
 import { cancelRoute } from './routes/cancel';
 import { doctorRoute } from './routes/doctor';

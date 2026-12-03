@@ -1,6 +1,6 @@
 import type { TaskDetail } from '@ffbeacon/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type ApiError, fetchTask, fetchTaskLog, toApiError } from './api';
+import { type ApiError, fetchTask, fetchTaskLog, toApiError } from '../lib/api';
 
 const LOG_LIMIT_LINES = 2000;
 

@@ -10,9 +10,9 @@ import {
   taskEventDataSchema,
 } from '@ffbeacon/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { listTasks } from './api';
-import { sortTaskRows } from './taskOrder';
-import { mergePageRows, shouldReplacePage } from './taskPage';
+import { listTasks } from '../lib/api';
+import { sortTaskRows } from '../lib/taskOrder';
+import { mergePageRows, shouldReplacePage } from '../lib/taskPage';
 
 export interface TaskStream {
   tasks: TaskSummary[];

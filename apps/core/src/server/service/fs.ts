@@ -9,7 +9,7 @@ import {
   type FsRoot,
   fsDataSchema,
 } from '@ffbeacon/contract';
-import { AppError } from '../errors';
+import { AppError } from '../../infra/errors';
 
 /** Extensions offered in `mode=files`; everything else stays hidden. */
 export const VIDEO_EXTENSIONS: ReadonlySet<string> = new Set([

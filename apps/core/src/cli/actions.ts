@@ -32,8 +32,8 @@ import {
   verifyDataSchema,
   type Warning,
 } from '@ffbeacon/contract';
-import { AppError } from '../server/errors';
-import { dataPaths, resolveDataDir, resolveExecutableDir } from '../server/paths';
+import { AppError } from '../infra/errors';
+import { dataPaths, resolveDataDir, resolveExecutableDir } from '../infra/paths';
 import { runServe } from '../server/serve';
 import {
   exitCodeForError,
@@ -201,7 +201,7 @@ const GUIDE_SECTIONS = [
 
 /**
  * `guide [--section <name>...]` — embedded ffmpeg mechanics, generated from
- * docs/ffmpeg.md by scripts/generate-guide.ts (plan.md M3 #4: same source).
+ * docs/ffmpeg.md by scripts/build-embed.ts (same source).
  */
 export async function guideAction(input: CommandInvocation): Promise<number> {
   const raw = input.options.section;

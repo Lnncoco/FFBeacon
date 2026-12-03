@@ -2,9 +2,9 @@ import type { Database } from 'bun:sqlite';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { AppError } from '../errors';
-import { fileSizeOf } from '../file-size';
-import { runProcess } from '../process';
+import { AppError } from '../../infra/errors';
+import { fileSizeOf } from '../../infra/file-size';
+import { runProcess } from '../../infra/process';
 import { getMediaById, mediaFactsOf } from '../repo/media';
 import { getTaskById } from '../repo/tasks';
 

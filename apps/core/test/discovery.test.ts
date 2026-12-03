@@ -17,8 +17,8 @@ import {
   resolveServer,
   type ServerProbe,
 } from '../src/cli/client';
-import { dataPaths } from '../src/server/paths';
-import { writeServerFile } from '../src/server/server-json';
+import { dataPaths } from '../src/infra/paths';
+import { writeServerFile } from '../src/infra/server-json';
 
 const cleanups: Array<() => void> = [];
 

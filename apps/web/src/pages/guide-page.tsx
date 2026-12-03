@@ -1,8 +1,8 @@
 import { marked } from 'marked';
 import { useEffect, useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { navigate } from '../hooks/useRoute';
 import { fetchGuideIndex, fetchGuideSection, type GuideSection } from '../lib/guide';
-import { navigate } from '../lib/useRoute';
 
 /**
  * In-app guide reader (docs/plan.md M7 #5): slices of docs/ffmpeg.md rendered

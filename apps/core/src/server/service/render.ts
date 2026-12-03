@@ -15,10 +15,10 @@ import {
   type TaskBuild,
 } from '@ffbeacon/contract';
 import { type CapabilitySnapshot, compileTrial } from '@ffbeacon/ffmpeg';
-import { currentBuild } from '../build';
+import { currentBuild } from '../../infra/build';
+import { AppError } from '../../infra/errors';
+import { dataPaths } from '../../infra/paths';
 import { withWriteTx } from '../db';
-import { AppError } from '../errors';
-import { dataPaths } from '../paths';
 import { getMediaById, type MediaRow, mediaFactsOf } from '../repo/media';
 import {
   confirmDraftTask,

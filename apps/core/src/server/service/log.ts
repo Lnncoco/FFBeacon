@@ -1,8 +1,8 @@
 import type { Database } from 'bun:sqlite';
 import { closeSync, openSync, readSync } from 'node:fs';
 import type { TaskLogData } from '@ffbeacon/contract';
-import { AppError } from '../errors';
-import { fileSizeOf } from '../file-size';
+import { AppError } from '../../infra/errors';
+import { fileSizeOf } from '../../infra/file-size';
 import { getTaskById } from '../repo/tasks';
 
 /** interface.md §8: a single log read returns at most the last 1 MiB. */

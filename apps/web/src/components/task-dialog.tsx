@@ -16,6 +16,10 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { useTaskGroup } from '../hooks/useTaskGroup';
+import { useTaskPin } from '../hooks/useTaskPin';
+import { useTaskVerify } from '../hooks/useTaskVerify';
+import { useTaskWatch } from '../hooks/useTaskWatch';
 import {
   type ApiError,
   confirmTask,
@@ -28,10 +32,6 @@ import {
 import { formatBytes } from '../lib/format';
 import { filterKeyLines } from '../lib/taskLog';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
-import { useTaskGroup } from '../lib/useTaskGroup';
-import { useTaskPin } from '../lib/useTaskPin';
-import { useTaskVerify } from '../lib/useTaskVerify';
-import { useTaskWatch } from '../lib/useTaskWatch';
 import { Dot, Field, Panel, Pill } from './layout';
 
 interface TaskDialogProps {
@@ -702,7 +702,30 @@ export function TaskDialog({
                   bodyClassName="p-3"
                 >
                   {previewFailed ? (
-                    <p className="text-2xs text-muted-foreground">产物已清理或不可用</p>
+                    <div className="space-y-2">
+                      <div className="relative overflow-hidden rounded-lg border border-border bg-black">
+                        <img
+                          src={taskThumbnailUrl(taskId)}
+                          alt="产物首帧缩略图"
+                          className="mx-auto block max-h-[260px] w-full object-contain"
+                          onError={(event) => {
+                            event.currentTarget.style.display = 'none';
+                          }}
+                        />
+                        <div className="border-t border-white/10 bg-black/80 px-3 py-2 text-2xs leading-relaxed text-white/90">
+                          浏览器无法直接解码此封装或视频流（常见于 MKV 容器或 10-bit
+                          HEVC）；文件本身仍存在于输出路径，可点右上角「新标签打开」下载或用本机播放器打开。
+                        </div>
+                      </div>
+                      {detail.output_path ? (
+                        <p
+                          className="truncate font-mono text-2xs text-muted-foreground"
+                          title={detail.output_path}
+                        >
+                          {detail.output_path}
+                        </p>
+                      ) : null}
+                    </div>
                   ) : (
                     <div className="overflow-hidden rounded-lg border border-border bg-black">
                       {/* biome-ignore lint/a11y/useMediaCaption: local trial artifact has no caption track */}

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hashFileSampled } from '../src/server/hash';
+import { hashFileSampled } from '../src/infra/hash';
 
 const dir = mkdtempSync(join(tmpdir(), 'ffbeacon-hash-'));
 

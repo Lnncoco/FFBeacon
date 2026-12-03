@@ -1,7 +1,7 @@
 import type { TaskSummary } from '@ffbeacon/contract';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { pinTask, toApiError } from './api';
+import { pinTask, toApiError } from '../lib/api';
 
 /**
  * Manual pin toggle (spec §6.5): a pinned artifact survives retention sweeps.

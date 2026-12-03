@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { detectFfmpeg } from '../src/server/ffmpeg-path';
+import { detectFfmpeg } from '../src/infra/ffmpeg-path';
 
 describe('ffmpeg discovery', () => {
   test('prefers the configured path and finds ffprobe beside it', () => {

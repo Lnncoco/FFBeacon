@@ -1,5 +1,5 @@
 /**
- * Pure trial compiler (design.md §6, knowledge/encoder-matrix.md).
+ * Pure trial compiler (docs/design.md §6, docs/ffmpeg.md §5).
  *
  * `media facts + expanded params -> argv[] + compiled view + warnings`.
  * No process, no file system, no clock: the whole plan is unit-testable and the

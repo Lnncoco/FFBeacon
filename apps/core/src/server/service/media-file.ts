@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { statSync } from 'node:fs';
 import { extname } from 'node:path';
-import { AppError } from '../errors';
+import { AppError } from '../../infra/errors';
 import { getMediaById } from '../repo/media';
 import { getTaskById } from '../repo/tasks';
 

@@ -3,7 +3,7 @@ import type { Dirent } from 'node:fs';
 import { readdirSync, rmSync, statfsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TmpCleanupMode } from '@ffbeacon/contract';
-import { dataPaths } from '../paths';
+import { dataPaths } from '../../infra/paths';
 import { listTaskArtifactRows } from '../repo/tasks';
 
 /** Done trial artifacts younger than this stay available for review. */

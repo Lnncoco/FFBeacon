@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import type { FfmpegInfo } from '@ffbeacon/contract';
-import { AppError } from '../errors';
+import { AppError } from '../../infra/errors';
 import { getMediaById, type MediaRow } from '../repo/media';
 import { type ProbeIo, probeMedia } from './probe';
 

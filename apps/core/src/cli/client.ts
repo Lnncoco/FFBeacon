@@ -9,8 +9,8 @@ import {
   publicInfoSchema,
   type ServerFile,
 } from '@ffbeacon/contract';
-import { dataPaths, resolveDataDir, resolveExecutableDir } from '../server/paths';
-import { readServerFile } from '../server/server-json';
+import { dataPaths, resolveDataDir, resolveExecutableDir } from '../infra/paths';
+import { readServerFile } from '../infra/server-json';
 
 /** One `server.json` on disk, in lookup priority order. */
 export interface ServerCandidate {

@@ -519,14 +519,18 @@ function progressNote(task: TaskSummary, position: number | null): string {
 }
 
 function ResultCell({ task, interrupted }: { task: TaskSummary; interrupted: boolean }) {
-  if (task.status === 'done' && task.output_bytes !== null) {
-    return <span className="font-mono text-body-sm">{formatBytes(task.output_bytes)}</span>;
-  }
-  if (task.status === 'done' && task.ssim !== null) {
+  if (task.status === 'done' && (task.output_bytes !== null || task.ssim !== null)) {
     return (
-      <span className="font-mono text-meta text-muted-foreground" title="SSIM">
-        SSIM {task.ssim.toFixed(3)}
-      </span>
+      <div className="flex flex-col leading-tight">
+        {task.output_bytes !== null ? (
+          <span className="font-mono text-body-sm">{formatBytes(task.output_bytes)}</span>
+        ) : null}
+        {task.ssim !== null ? (
+          <span className="font-mono text-2xs text-muted-foreground" title="SSIM 结构相似度">
+            SSIM {task.ssim.toFixed(3)}
+          </span>
+        ) : null}
+      </div>
     );
   }
   if (task.status === 'failed') {

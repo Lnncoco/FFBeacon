@@ -18,10 +18,10 @@ import {
   taskStatusSchema,
 } from '@ffbeacon/contract';
 import { type CapabilitySnapshot, compileTrial } from '@ffbeacon/ffmpeg';
-import { currentBuild } from '../build';
+import { currentBuild } from '../../infra/build';
+import { AppError } from '../../infra/errors';
+import { dataPaths } from '../../infra/paths';
 import { bumpSeq, withWriteTx } from '../db';
-import { AppError } from '../errors';
-import { dataPaths } from '../paths';
 import { mediaFactsOf } from '../repo/media';
 import { getPresetByName } from '../repo/presets';
 import {

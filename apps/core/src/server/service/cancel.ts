@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import type { CancelData } from '@ffbeacon/contract';
-import { AppError } from '../errors';
-import { removePartialOutput } from '../paths';
+import { AppError } from '../../infra/errors';
+import { removePartialOutput } from '../../infra/paths';
 import { cancelTaskRow, getTaskById, type TaskRow } from '../repo/tasks';
 import type { TaskRunner } from '../runner';
 import type { EventBus } from '../sse';

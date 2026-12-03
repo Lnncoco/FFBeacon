@@ -13,12 +13,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { type MediaItem, type MediaState, mediaProgress } from '../hooks/useMediaProbe';
 import { mediaFileUrl, mediaThumbnailUrl } from '../lib/api';
 import { type DropPayload, type DroppedPath, parseDroppedPath } from '../lib/droppedPath';
 import { formatBytes, formatDuration } from '../lib/format';
-import { summarizeItems } from '../lib/mediaSummary';
+import { assessMediaCompression, summarizeItems } from '../lib/mediaSummary';
 import { readRecentSources, rememberSource } from '../lib/recentSources';
-import { type MediaItem, type MediaState, mediaProgress } from '../lib/useMediaProbe';
 import { BeaconMark, Dot, Panel, Pill } from './layout';
 import { SourcePickerDialog } from './source-picker';
 
@@ -369,6 +369,7 @@ function dropMessageFor(result: Exclude<DroppedPath, { kind: 'path' }>): string 
 
 function MediaFactsView({ media }: { media: ProbeData }) {
   const facts = media.facts;
+  const [videoBroken, setVideoBroken] = useState(false);
   const resolution =
     facts.display_width === null || facts.display_height === null
       ? '—'
@@ -377,19 +378,41 @@ function MediaFactsView({ media }: { media: ProbeData }) {
     facts.audio.length === 0
       ? '无'
       : facts.audio.map((track) => `${track.codec ?? '?'} ${track.channels ?? '?'}ch`).join(' · ');
+  const assessment = assessMediaCompression(facts);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset video error state when switching media
+  useEffect(() => {
+    setVideoBroken(false);
+  }, [media.media_id]);
 
   return (
     <div className="grid gap-4 lg:grid-cols-[minmax(0,300px)_minmax(0,1fr)] lg:items-start">
       <div className="stage max-w-[420px] lg:max-w-none">
-        {/* biome-ignore lint/a11y/useMediaCaption: local source preview has no caption track */}
-        <video
-          key={media.media_id}
-          className="absolute inset-0 h-full w-full object-contain"
-          controls
-          preload="metadata"
-          poster={mediaThumbnailUrl(media.media_id)}
-          src={mediaFileUrl(media.media_id)}
-        />
+        {videoBroken ? (
+          <div className="relative h-full w-full">
+            <img
+              className="h-full w-full object-contain"
+              src={mediaThumbnailUrl(media.media_id)}
+              alt="视频首帧预览"
+            />
+            <span className="absolute inset-x-2 bottom-2 rounded bg-black/75 px-2 py-1 text-center text-2xs text-white/90">
+              浏览器无法直接播放该格式，已切换首帧缩略图
+            </span>
+          </div>
+        ) : (
+          <>
+            {/* biome-ignore lint/a11y/useMediaCaption: local source preview has no caption track */}
+            <video
+              key={media.media_id}
+              className="absolute inset-0 h-full w-full object-contain"
+              controls
+              preload="metadata"
+              poster={mediaThumbnailUrl(media.media_id)}
+              src={mediaFileUrl(media.media_id)}
+              onError={() => setVideoBroken(true)}
+            />
+          </>
+        )}
       </div>
 
       <div className="flex min-w-0 flex-col gap-3">
@@ -407,9 +430,27 @@ function MediaFactsView({ media }: { media: ProbeData }) {
           <FactCell label="音频" value={audio} title={audio} />
         </dl>
 
-        {facts.hdr || facts.vfr || facts.rotation !== null || facts.audio.length === 0 ? (
+        {facts.hdr ||
+        facts.vfr ||
+        facts.rotation !== null ||
+        facts.audio.length === 0 ||
+        assessment.label !== null ? (
           <div className="flex flex-wrap gap-2">
-            {facts.hdr ? <Pill tone="warn">HDR 源 · V1 不转色调</Pill> : null}
+            {assessment.label !== null ? (
+              <Pill
+                tone={
+                  assessment.advice === 'high_gain' || assessment.advice === 'legacy_format'
+                    ? 'ok'
+                    : assessment.advice === 'already_compact'
+                      ? 'warn'
+                      : 'idle'
+                }
+              >
+                {assessment.bpp === null ? '' : `bpp ${assessment.bpp.toFixed(3)} · `}
+                {assessment.label}
+              </Pill>
+            ) : null}
+            {facts.hdr ? <Pill tone="warn">HDR 源 · 默认自动转 SDR</Pill> : null}
             {facts.vfr ? <Pill tone="warn">VFR · 默认转 CFR</Pill> : null}
             {facts.rotation !== null ? <Pill tone="idle">旋转 {facts.rotation}°</Pill> : null}
             {facts.audio.length === 0 ? <Pill tone="idle">无音轨</Pill> : null}
@@ -431,6 +472,8 @@ function BatchMediaView({
   onSelect: (path: string, selected: boolean) => void;
   onSelectAll: (selected: boolean) => void;
 }) {
+  const [activePath, setActivePath] = useState<string | null>(null);
+
   if (media.items.length === 0) {
     return (
       <EmptyNote
@@ -445,9 +488,11 @@ function BatchMediaView({
   const selectedCount = selectable.filter((item) => selected.has(item.path)).length;
   const allSelected = selectable.length > 0 && selectedCount === selectable.length;
   const summary = summarizeItems(media.items);
+  const activeItem =
+    media.items.find((item) => item.path === activePath && item.probe.status === 'ready') ?? null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2">
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-meta text-muted-foreground">
           {progress.total} 个视频
@@ -462,6 +507,11 @@ function BatchMediaView({
           {summary.bytes === null
             ? '—'
             : `${summary.bytesPartial ? '≥ ' : ''}${formatBytes(summary.bytes)}`}
+          {selectable.length > 0 ? (
+            <span className="ml-2 text-2xs text-muted-foreground/80">
+              · 点击任意行可预览画质事实
+            </span>
+          ) : null}
         </p>
         <div className="flex items-center gap-2">
           {selectable.length > 0 ? (
@@ -491,7 +541,7 @@ function BatchMediaView({
         <Table
           aria-label="批量源文件探测结果"
           containerClassName="overflow-visible"
-          className="min-w-[640px]"
+          className="min-w-[680px]"
         >
           <TableHeader className="sticky top-0 z-10 bg-card">
             <TableRow className="hover:bg-transparent">
@@ -504,11 +554,12 @@ function BatchMediaView({
                 />
               </TableHead>
               <TableHead>文件</TableHead>
-              <TableHead className="w-[76px]">时长</TableHead>
-              <TableHead className="w-[104px]">画面</TableHead>
-              <TableHead className="w-[88px]">编码</TableHead>
+              <TableHead className="w-[72px]">时长</TableHead>
+              <TableHead className="w-[100px]">画面</TableHead>
+              <TableHead className="w-[80px]">编码</TableHead>
+              <TableHead className="w-[108px]">潜力 (bpp)</TableHead>
               <TableHead className="w-[80px] text-right">体积</TableHead>
-              <TableHead className="w-[92px] pr-3 text-right">状态</TableHead>
+              <TableHead className="w-[84px] pr-3 text-right">状态</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
@@ -517,12 +568,29 @@ function BatchMediaView({
                 key={item.path}
                 item={item}
                 selected={selected.has(item.path)}
+                active={activeItem?.path === item.path}
                 onSelect={onSelect}
+                onPreview={() =>
+                  setActivePath((current) => (current === item.path ? null : item.path))
+                }
               />
             ))}
           </TableBody>
         </Table>
       </div>
+      {activeItem !== null && activeItem.probe.status === 'ready' ? (
+        <div className="rounded-lg border bg-muted/20 p-3.5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <p className="truncate font-mono text-meta font-medium text-foreground">
+              单文件预览 · {activeItem.name}
+            </p>
+            <Button variant="ghost" size="xs" onClick={() => setActivePath(null)}>
+              收起预览
+            </Button>
+          </div>
+          <MediaFactsView media={activeItem.probe.data} />
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -530,14 +598,19 @@ function BatchMediaView({
 function MediaRow({
   item,
   selected,
+  active,
   onSelect,
+  onPreview,
 }: {
   item: MediaItem;
   selected: boolean;
+  active: boolean;
   onSelect: (path: string, selected: boolean) => void;
+  onPreview: () => void;
 }) {
   const probe = item.probe;
   const facts = probe.status === 'ready' ? probe.data.facts : null;
+  const assessment = facts === null ? null : assessMediaCompression(facts);
   const resolution =
     facts === null || facts.display_width === null || facts.display_height === null
       ? '—'
@@ -546,7 +619,7 @@ function MediaRow({
   return (
     <TableRow
       className={`${probe.status === 'error' ? 'bg-destructive/5 hover:bg-destructive/10' : ''} ${
-        selected ? '' : 'opacity-60'
+        active ? 'bg-accent/70' : selected ? '' : 'opacity-60'
       }`}
     >
       <TableCell className="py-2 pl-3">
@@ -558,9 +631,20 @@ function MediaRow({
         />
       </TableCell>
       <TableCell className="max-w-0 py-2">
-        <p className="truncate text-body-sm" title={item.path}>
-          {item.name}
-        </p>
+        {probe.status === 'ready' ? (
+          <button
+            type="button"
+            className="w-full truncate text-left text-body-sm font-medium text-foreground underline-offset-2 hover:underline"
+            title={`${item.path}（点击预览事实与画面）`}
+            onClick={onPreview}
+          >
+            {item.name}
+          </button>
+        ) : (
+          <p className="truncate text-body-sm" title={item.path}>
+            {item.name}
+          </p>
+        )}
         {probe.status === 'error' ? (
           <p
             className="line-clamp-2 whitespace-normal text-2xs text-destructive"
@@ -581,6 +665,24 @@ function MediaRow({
       <TableCell className="py-2 font-mono text-meta text-muted-foreground">{resolution}</TableCell>
       <TableCell className="py-2 font-mono text-meta text-muted-foreground">
         {facts?.video_codec ?? '—'}
+      </TableCell>
+      <TableCell className="py-2 text-2xs">
+        {assessment?.label ? (
+          <span
+            className={
+              assessment.advice === 'high_gain' || assessment.advice === 'legacy_format'
+                ? 'font-medium text-success'
+                : assessment.advice === 'already_compact'
+                  ? 'text-warning'
+                  : 'text-muted-foreground'
+            }
+            title={assessment.bpp === null ? undefined : `bpp ${assessment.bpp.toFixed(4)}`}
+          >
+            {assessment.label}
+          </span>
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        )}
       </TableCell>
       <TableCell className="py-2 text-right font-mono text-meta text-muted-foreground">
         {item.size === null ? '—' : formatBytes(item.size)}

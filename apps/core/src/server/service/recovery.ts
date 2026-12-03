@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite';
 import { makeError } from '@ffbeacon/contract';
-import { removePartialOutput } from '../paths';
-import { killProcessTree } from '../process';
+import { removePartialOutput } from '../../infra/paths';
+import { killProcessTree } from '../../infra/process';
 import { appendTaskWarning, listRunningTasks, recoverTaskInterrupted } from '../repo/tasks';
 import type { EventBus } from '../sse';
 import { publishTask } from './task-events';

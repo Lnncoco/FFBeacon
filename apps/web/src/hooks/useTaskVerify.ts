@@ -1,7 +1,7 @@
 import type { VerifyData } from '@ffbeacon/contract';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { type ApiError, toApiError, verifyTask } from './api';
+import { type ApiError, toApiError, verifyTask } from '../lib/api';
 
 /** On-demand output verification; results are not polled. */
 export function useTaskVerify(taskId: string): {

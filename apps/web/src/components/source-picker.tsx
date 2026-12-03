@@ -89,7 +89,7 @@ export function SourcePickerDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex items-center gap-2 border-b px-3 py-2">
+        <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2">
           {data?.parent ? (
             <Button variant="ghost" size="xs" onClick={() => setDir(data.parent ?? undefined)}>
               ← 上级

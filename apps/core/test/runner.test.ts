@@ -9,8 +9,8 @@ import {
   taskMetricsSchema,
 } from '@ffbeacon/contract';
 import { compileTrial } from '@ffbeacon/ffmpeg';
+import { partialOutputPath } from '../src/infra/paths';
 import { openDatabase, withWriteTx } from '../src/server/db';
-import { partialOutputPath } from '../src/server/paths';
 import { insertMedia } from '../src/server/repo/media';
 import {
   confirmDraftTask,

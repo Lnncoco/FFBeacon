@@ -1,6 +1,6 @@
 import type { TaskSummary } from '@ffbeacon/contract';
 import { useEffect, useState } from 'react';
-import { listTasksByGroup } from './api';
+import { listTasksByGroup } from '../lib/api';
 
 /**
  * One snapshot of the task's group, ordered by creation. The list endpoint is

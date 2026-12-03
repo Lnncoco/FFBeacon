@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { type RawData, rawDataSchema, type VerifyData, verifyDataSchema } from '@ffbeacon/contract';
-import type { ProbeRunResult } from '../src/server/ffprobe-run';
-import type { ProcessResult } from '../src/server/process';
+import type { ProbeRunResult } from '../src/infra/ffprobe-run';
+import type { ProcessResult } from '../src/infra/process';
 import type { RawIo } from '../src/server/service/raw';
 import type { VerifyIo } from '../src/server/service/verify';
 import {

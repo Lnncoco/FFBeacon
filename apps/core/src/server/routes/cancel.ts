@@ -1,7 +1,7 @@
 import { okEnvelope } from '@ffbeacon/contract';
 import type { Context } from 'hono';
+import { AppError } from '../../infra/errors';
 import type { ServerContext } from '../app';
-import { AppError } from '../errors';
 import { json } from '../reply';
 import { cancelTasks } from '../service/cancel';
 

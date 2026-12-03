@@ -10,8 +10,8 @@ import {
   verifyDataSchema,
 } from '@ffbeacon/contract';
 import { parseProbeJson } from '@ffbeacon/ffmpeg';
-import { AppError } from '../errors';
-import { type ProbeRunResult, runFfprobe } from '../ffprobe-run';
+import { AppError } from '../../infra/errors';
+import { type ProbeRunResult, runFfprobe } from '../../infra/ffprobe-run';
 import { getMediaById } from '../repo/media';
 import { getTaskById, toTaskDetail } from '../repo/tasks';
 

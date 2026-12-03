@@ -10,10 +10,10 @@ import {
   type TaskKind,
 } from '@ffbeacon/contract';
 import { createProgressTracker } from '@ffbeacon/ffmpeg';
-import { currentBuild } from './build';
-import { fileSizeOf } from './file-size';
-import { partialOutputPath, removePartialOutput } from './paths';
-import { killProcessTree } from './process';
+import { currentBuild } from '../infra/build';
+import { fileSizeOf } from '../infra/file-size';
+import { partialOutputPath, removePartialOutput } from '../infra/paths';
+import { killProcessTree } from '../infra/process';
 import { getMediaById } from './repo/media';
 import {
   appendTaskWarning,

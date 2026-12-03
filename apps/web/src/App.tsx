@@ -16,16 +16,17 @@ import { Toaster } from '@/components/ui/sonner';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { CleanupNotice, ErrorPanel, MissingBanner } from './components/app-feedback';
 import { CleanupDialog } from './components/cleanup-dialog';
-import { ComparePage } from './components/compare-page';
-import { GuidePage } from './components/guide-page';
 import { Dot } from './components/layout';
 import { LogPeek } from './components/log-peek';
-import { NewView } from './components/new-view';
 import { RunPanel } from './components/run-panel';
 import { SettingsDialog } from './components/settings-dialog';
 import { TaskDialog } from './components/task-dialog';
 import { TaskQueue } from './components/task-queue';
 import { ThemeToggle } from './components/theme-toggle';
+import { useMediaProbe } from './hooks/useMediaProbe';
+import { navigate, routeHref, useRoute } from './hooks/useRoute';
+import { useSourceSelection } from './hooks/useSourceSelection';
+import { useTaskStream } from './hooks/useTaskStream';
 import {
   type ApiError,
   cancelTask,
@@ -35,10 +36,9 @@ import {
   toApiError,
 } from './lib/api';
 import { formatBytes } from './lib/format';
-import { useSourceSelection } from './lib/sourceSelection';
-import { useMediaProbe } from './lib/useMediaProbe';
-import { navigate, routeHref, useRoute } from './lib/useRoute';
-import { useTaskStream } from './lib/useTaskStream';
+import { ComparePage } from './pages/compare-page';
+import { GuidePage } from './pages/guide-page';
+import { NewView } from './pages/new-page';
 
 type LoadState =
   | { status: 'loading' }
@@ -296,6 +296,46 @@ export default function App() {
               <BrandMark live={running !== null} />
               <span className="text-body font-semibold tracking-tight">FFBeacon</span>
             </button>
+
+            <nav aria-label="主工作区" className="hidden items-center gap-1 sm:ml-2 sm:flex">
+              <button
+                type="button"
+                aria-current={route.name === 'queue' ? 'page' : undefined}
+                onClick={goQueue}
+                className={`rounded-md px-2.5 py-1.5 text-meta font-medium transition-colors ${
+                  route.name === 'queue'
+                    ? 'bg-accent text-foreground'
+                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
+                }`}
+              >
+                控制台
+              </button>
+              <button
+                type="button"
+                aria-current={route.name === 'new' ? 'page' : undefined}
+                disabled={offline}
+                onClick={goNew}
+                className={`rounded-md px-2.5 py-1.5 text-meta font-medium transition-colors disabled:opacity-45 ${
+                  route.name === 'new'
+                    ? 'bg-accent text-foreground'
+                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
+                }`}
+              >
+                新建与选源
+              </button>
+              <button
+                type="button"
+                aria-current={route.name === 'guide' ? 'page' : undefined}
+                onClick={() => navigate('/guide')}
+                className={`rounded-md px-2.5 py-1.5 text-meta font-medium transition-colors ${
+                  route.name === 'guide'
+                    ? 'bg-accent text-foreground'
+                    : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground'
+                }`}
+              >
+                FFmpeg 指南
+              </button>
+            </nav>
 
             <div className="flex-1" />
 

@@ -9,8 +9,8 @@ import {
   rawDataSchema,
   rawToolSchema,
 } from '@ffbeacon/contract';
-import { AppError } from '../errors';
-import { type ProcessResult, runProcess } from '../process';
+import { AppError } from '../../infra/errors';
+import { type ProcessResult, runProcess } from '../../infra/process';
 import { getTaskById } from '../repo/tasks';
 
 export interface RawIo {

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { doctorDataSchema } from '@ffbeacon/contract';
-import type { ProcessResult } from '../src/server/process';
+import type { ProcessResult } from '../src/infra/process';
 import {
   DOCTOR_TTL_MS,
   type DoctorIo,

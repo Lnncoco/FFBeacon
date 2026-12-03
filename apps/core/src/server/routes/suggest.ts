@@ -1,7 +1,7 @@
 import { okEnvelope, suggestRequestSchema } from '@ffbeacon/contract';
 import type { Context } from 'hono';
+import { AppError } from '../../infra/errors';
 import type { ServerContext } from '../app';
-import { AppError } from '../errors';
 import { json, readJsonBody, zodFields } from '../reply';
 import { loadCapabilitySnapshot } from '../service/doctor';
 import { suggestTiers } from '../service/suggest';

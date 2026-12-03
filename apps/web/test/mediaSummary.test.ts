@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { MediaFacts } from '@ffbeacon/contract';
-import { summarizeItems } from '../src/lib/mediaSummary';
-import type { MediaItem } from '../src/lib/useMediaProbe';
+import type { MediaItem } from '../src/hooks/useMediaProbe';
+import { assessMediaCompression, summarizeItems } from '../src/lib/mediaSummary';
 
 const facts: MediaFacts = {
   duration_ms: 1000,
@@ -65,6 +65,20 @@ describe('batch summary', () => {
       bytes: null,
       durationPartial: false,
       bytesPartial: false,
+    });
+  });
+
+  test('assessMediaCompression evaluates bpp and legacy codecs', () => {
+    expect(assessMediaCompression({ ...facts, bitrate: 8_000_000 })).toMatchObject({
+      advice: 'high_gain',
+    });
+    expect(assessMediaCompression({ ...facts, bitrate: 300_000 })).toMatchObject({
+      advice: 'already_compact',
+    });
+    expect(
+      assessMediaCompression({ ...facts, video_codec: 'rv40', bitrate: 500_000 }),
+    ).toMatchObject({
+      advice: 'legacy_format',
     });
   });
 });

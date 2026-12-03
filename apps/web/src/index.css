@@ -213,14 +213,20 @@ kbd,
     width: 100%;
     max-width: 1200px;
     margin-inline: auto;
-    padding-inline: 24px;
+    padding-inline: 16px;
+  }
+
+  @media (min-width: 640px) {
+    .wrap {
+      padding-inline: 24px;
+    }
   }
 
   /* A video always sits in its own black frame, in either theme. */
   .stage {
     position: relative;
     overflow: hidden;
-    border: 1px solid var(--foreground);
+    border: 1px solid var(--border);
     border-radius: var(--radius-md);
     background: #000;
     aspect-ratio: 16 / 9;
@@ -267,6 +273,13 @@ kbd,
 
   .brand-live {
     animation: brand-pulse 2.4s ease-in-out infinite;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .brand-live,
+    .page-in {
+      animation: none;
+    }
   }
 
   @keyframes rise {

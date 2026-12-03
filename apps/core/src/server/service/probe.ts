@@ -3,10 +3,10 @@ import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import { mediaFactsSchema, type ProbeData } from '@ffbeacon/contract';
 import { parseProbeJson } from '@ffbeacon/ffmpeg';
+import { AppError } from '../../infra/errors';
+import { type ProbeRunResult, runFfprobe } from '../../infra/ffprobe-run';
+import { hashFileSampled, isCurrentFingerprint } from '../../infra/hash';
 import { withWriteTx } from '../db';
-import { AppError } from '../errors';
-import { type ProbeRunResult, runFfprobe } from '../ffprobe-run';
-import { hashFileSampled, isCurrentFingerprint } from '../hash';
 import {
   findMediaForCache,
   getMediaByPath,

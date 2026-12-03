@@ -1,8 +1,8 @@
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { FfmpegInfo, InspectData, InspectRequest, InspectSection } from '@ffbeacon/contract';
-import { AppError } from '../errors';
-import { type ProbeRunResult, runFfprobeInspect } from '../ffprobe-run';
+import { AppError } from '../../infra/errors';
+import { type ProbeRunResult, runFfprobeInspect } from '../../infra/ffprobe-run';
 
 export interface InspectIo {
   statFile?: (path: string) => { isFile: boolean } | null;

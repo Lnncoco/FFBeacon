@@ -7,7 +7,7 @@ import {
   settingsUpdateDataSchema,
   settingsViewSchema,
 } from '@ffbeacon/contract';
-import { AppError } from '../src/server/errors';
+import { AppError } from '../src/infra/errors';
 import { applySettings, readSettings } from '../src/server/service/settings';
 import { bearer, cleanupAll, makeHarness, readEnvelope } from './support';
 

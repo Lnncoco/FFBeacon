@@ -10,24 +10,24 @@ import {
   type ServerFile,
 } from '@ffbeacon/contract';
 import open from 'open';
-import { isJsonOutput, logError, logInfo, writeJsonEnvelope } from '../stdio';
-import { createApp, type ServerContext } from './app';
-import { BUILD_COMMIT, currentBuild } from './build';
-import { loadConfig } from './config';
-import { openDatabase, readMeta } from './db';
-import { AppError } from './errors';
-import { detectFfmpeg } from './ffmpeg-path';
-import { bindWithPortPolicy } from './listen';
-import { clearIfStale, isProcessAlive, readLock, releaseLock, tryAcquireLock } from './lock';
+import { BUILD_COMMIT, currentBuild } from '../infra/build';
+import { loadConfig } from '../infra/config';
+import { AppError } from '../infra/errors';
+import { detectFfmpeg } from '../infra/ffmpeg-path';
+import { bindWithPortPolicy } from '../infra/listen';
+import { clearIfStale, isProcessAlive, readLock, releaseLock, tryAcquireLock } from '../infra/lock';
 import {
   type DataPaths,
   dataPaths,
   ensureDataDirs,
   resolveDataDir,
   resolveExecutableDir,
-} from './paths';
+} from '../infra/paths';
+import { readServerFile, serverUrl, writeServerFile } from '../infra/server-json';
+import { isJsonOutput, logError, logInfo, writeJsonEnvelope } from '../stdio';
+import { createApp, type ServerContext } from './app';
+import { openDatabase, readMeta } from './db';
 import { createTaskRunner, type TaskRunner } from './runner';
-import { readServerFile, serverUrl, writeServerFile } from './server-json';
 import { recoverInterruptedTasks } from './service/recovery';
 import { cleanupTrialTemp } from './service/tmp';
 import { createEventBus } from './sse';

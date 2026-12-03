@@ -5,7 +5,7 @@ import {
   type MediaFacts,
   type ParamsContext,
 } from '@ffbeacon/contract';
-import { AppError } from '../errors';
+import { AppError } from '../../infra/errors';
 
 /** SHA-256 over the canonical expanded params + `params_contract` (docs/spec.md §4.6). */
 export function paramsHashFor(params: ExpandedParams): string {

@@ -53,7 +53,7 @@ export type ParamsContainer = z.infer<typeof paramsContainerSchema>;
 export const subtitlesModeSchema = z.enum(['none', 'copy']);
 export type SubtitlesMode = z.infer<typeof subtitlesModeSchema>;
 
-/** Per-encoder quality defaults and ceilings (docs/knowledge/encoder-matrix.md). */
+/** Per-encoder quality defaults and ceilings (docs/ffmpeg.md §5.1). */
 export const QUALITY_DEFAULT: Record<VideoCodec, number> = {
   h264: 23,
   hevc: 28,
@@ -109,7 +109,7 @@ export const RESOLUTION_SHORT_SIDE: Record<Exclude<VideoResolution, 'source'>, n
   '2160p': 2160,
 };
 
-/** Video codecs each container can mux (encoder-matrix.md §4). */
+/** Video codecs each container can mux (docs/ffmpeg.md §5.4). */
 export const CONTAINER_VIDEO_CODECS: Record<ParamsContainer, readonly VideoCodec[]> = {
   mp4: ['h264', 'hevc', 'av1'],
   mkv: ['h264', 'hevc', 'av1', 'vp9'],
@@ -137,7 +137,7 @@ export const CONTAINER_EXTENSION: Record<ParamsContainer, string> = {
   webm: 'webm',
 };
 
-/** The only advanced keys the contract exposes (encoder-matrix.md §6). */
+/** The only advanced keys the contract exposes (docs/spec.md §4.4). */
 export const videoAdvancedSchema = z.strictObject({
   profile: z.string().min(1).max(32).optional(),
   level: z.string().min(1).max(32).optional(),
@@ -369,7 +369,7 @@ export function expandParams(input: unknown, context: ParamsContext = {}): Expan
 
   const pixelFormat = video.pixel_format ?? DEFAULT_PARAMS.video.pixel_format;
   if (!copyMode && pixelFormat === 'yuv420p10le' && codec === 'h264') {
-    // libx264 10-bit depends on the build; encoder-matrix.md does not promise it.
+    // libx264 10-bit depends on the build; docs/ffmpeg.md §5.5 does not promise it.
     fields.push({ field: 'video.pixel_format', reason: 'codec_does_not_support_10bit' });
   }
 

@@ -10,9 +10,9 @@ import {
   settingsViewSchema,
   type Warning,
 } from '@ffbeacon/contract';
-import { loadConfig } from '../config';
-import { AppError } from '../errors';
-import { writeJsonAtomic } from '../fs-json';
+import { loadConfig } from '../../infra/config';
+import { AppError } from '../../infra/errors';
+import { writeJsonAtomic } from '../../infra/fs-json';
 
 export interface AppliedSettings {
   view: SettingsView;

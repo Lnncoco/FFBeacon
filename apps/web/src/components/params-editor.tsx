@@ -104,6 +104,68 @@ export function ParamsEditor({
 
   return (
     <div className="flex flex-col gap-5">
+      <fieldset aria-label="视频处理策略" className="grid gap-2.5 border-0 p-0 sm:grid-cols-2">
+        <button
+          type="button"
+          aria-pressed={draft.mode !== 'copy'}
+          onClick={() => {
+            if (draft.mode === 'copy') {
+              onChange({ mode: encodeMode }, [
+                encodeMode === 'quality'
+                  ? 'video.quality'
+                  : encodeMode === 'bitrate'
+                    ? 'video.bitrate'
+                    : 'target_size_mb',
+              ]);
+            }
+          }}
+          className={`flex flex-col items-start rounded-lg border px-4 py-3 text-left transition-colors ${
+            draft.mode !== 'copy'
+              ? 'border-brand bg-brand/5 ring-1 ring-brand/30'
+              : 'border-border bg-card hover:bg-muted/40'
+          }`}
+        >
+          <span className="flex w-full items-center justify-between gap-2">
+            <span className="text-body-sm font-semibold text-foreground">智能压缩 · 重新编码</span>
+            <span className="rounded bg-brand/15 px-1.5 py-0.5 text-2xs font-medium text-brand">
+              压缩推荐
+            </span>
+          </span>
+          <span className="mt-1 text-2xs leading-relaxed text-muted-foreground">
+            降低体积或统一编码兼容（支持 CRF 恒定画质、目标码率与目标体积）
+          </span>
+        </button>
+        <button
+          type="button"
+          aria-pressed={draft.mode === 'copy'}
+          onClick={() =>
+            onChange({ mode: 'copy', resolution: 'source', fpsText: '', pixelFormat: 'yuv420p' }, [
+              'video.mode',
+              'video.resolution',
+              'video.fps',
+              'video.pixel_format',
+            ])
+          }
+          className={`flex flex-col items-start rounded-lg border px-4 py-3 text-left transition-colors ${
+            draft.mode === 'copy'
+              ? 'border-primary bg-primary/5 ring-1 ring-primary/25'
+              : 'border-border bg-card hover:bg-muted/40'
+          }`}
+        >
+          <span className="flex w-full items-center justify-between gap-2">
+            <span className="text-body-sm font-semibold text-foreground">
+              无损直通 · 仅换封装或裁剪
+            </span>
+            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-2xs text-muted-foreground">
+              -c:v copy
+            </span>
+          </span>
+          <span className="mt-1 text-2xs leading-relaxed text-muted-foreground">
+            原样复制视频流、零画质损失且极快，只调整封装格式、音轨或时间裁剪
+          </span>
+        </button>
+      </fieldset>
+
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <FieldBlock label="封装" source={provenance.container}>
           <ToggleGroup
@@ -198,53 +260,18 @@ export function ParamsEditor({
       <section className="rounded-lg border bg-muted/30 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <FieldLabel
-            label="视频处理"
+            label="码控与细节"
             source={provenance['video.mode'] ?? provenance['video.quality']}
           />
-          <ToggleGroup
-            type="single"
-            value={draft.mode === 'copy' ? 'copy' : 'encode'}
-            onValueChange={(value) => {
-              if (value === 'copy') {
-                onChange(
-                  { mode: 'copy', resolution: 'source', fpsText: '', pixelFormat: 'yuv420p' },
-                  ['video.mode', 'video.resolution', 'video.fps', 'video.pixel_format'],
-                );
-                return;
-              }
-              if (value === 'encode' && draft.mode === 'copy') {
-                onChange({ mode: encodeMode }, [
-                  encodeMode === 'quality'
-                    ? 'video.quality'
-                    : encodeMode === 'bitrate'
-                      ? 'video.bitrate'
-                      : 'target_size_mb',
-                ]);
-              }
-            }}
-            variant="outline"
-            size="sm"
-            spacing={0}
-            className="w-[220px]"
-            aria-label="视频处理"
-          >
-            <ToggleGroupItem value="copy" className="flex-1 px-2 text-meta">
-              直通复制
-            </ToggleGroupItem>
-            <ToggleGroupItem value="encode" className="flex-1 px-2 text-meta">
-              重新编码
-            </ToggleGroupItem>
-          </ToggleGroup>
         </div>
 
         {draft.mode === 'copy' ? (
-          <p className="mt-3 text-meta leading-relaxed text-muted-foreground">
-            直通复制：视频流原样保留，不重编码，画质与原片一致；分辨率、编码、画质与速度不可调。
-            裁剪与音频设置仍会应用，视频滤镜不会生效。
+          <p className="mt-2.5 text-meta leading-relaxed text-muted-foreground">
+            当前处于无损直通模式：视频流原样保留，画质与原片完全一致；分辨率、编码、画质与速度已锁定，仅可继续设置下方容器、音频或起止裁剪。
           </p>
         ) : (
           <>
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-dashed pt-3">
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-dashed pt-3">
               <span className="text-meta text-muted-foreground">码控方式</span>
               <ToggleGroup
                 type="single"
@@ -302,7 +329,7 @@ export function ParamsEditor({
                     onChange={(event) =>
                       onChange({ qualityText: event.target.value }, ['video.quality'])
                     }
-                    className="w-16 rounded-md bg-transparent text-center font-mono text-[30px] leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="w-16 rounded-md border border-input bg-background px-1.5 py-1 text-center font-mono text-[26px] leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   />
                   <Button
                     variant="outline"
@@ -325,7 +352,11 @@ export function ParamsEditor({
                   min={0}
                   max={qualityMax}
                   step={1}
-                  value={[Number(draft.qualityText) || 0]}
+                  value={[
+                    draft.qualityText.trim() === ''
+                      ? crfDefault(draft.codec)
+                      : Math.min(qualityMax, Math.max(0, Number(draft.qualityText) || 0)),
+                  ]}
                   onValueChange={([next]) =>
                     onChange({ qualityText: String(next ?? 0) }, ['video.quality'])
                   }

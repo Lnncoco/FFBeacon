@@ -6,8 +6,8 @@ import {
   presetCreateSchema,
   presetUpdateSchema,
 } from '@ffbeacon/contract';
+import { AppError } from '../../infra/errors';
 import { withWriteTx } from '../db';
-import { AppError } from '../errors';
 import {
   deletePreset as deletePresetRow,
   getPresetById,

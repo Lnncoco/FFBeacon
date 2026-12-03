@@ -1,8 +1,8 @@
 import type { TaskDetail } from '@ffbeacon/contract';
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { CompareDialog } from '../components/compare-dialog';
 import { type ApiError, fetchTask, toApiError } from '../lib/api';
-import { CompareDialog } from './compare-dialog';
 
 /**
  * Compare is its own surface with its own address, but it is always about one

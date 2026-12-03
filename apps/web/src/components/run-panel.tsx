@@ -2,9 +2,9 @@ import type { PublicInfoData, TaskSummary, TmpUsageData } from '@ffbeacon/contra
 import { ArrowRight, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
+import type { TaskStream } from '../hooks/useTaskStream';
 import { formatBytes, formatDuration } from '../lib/format';
 import { isFinishingPhase, phaseLabel } from '../lib/taskPhase';
-import type { TaskStream } from '../lib/useTaskStream';
 import { Pill } from './layout';
 
 interface RunPanelProps {
@@ -33,7 +33,9 @@ export function RunPanel({
   onNew,
   onCleanup,
 }: RunPanelProps) {
-  const running = tasks.find((task) => task.status === 'running') ?? null;
+  const runningTasks = tasks.filter((task) => task.status === 'running');
+  const running = runningTasks[0] ?? null;
+  const secondaryRunning = runningTasks.slice(1);
   const drafts = tasks.filter((task) => task.status === 'draft');
   const queued = tasks
     .filter((task) => task.status === 'queued')
@@ -47,7 +49,7 @@ export function RunPanel({
   const offline = status === 'offline';
   const lastDone = tasks.find((task) => task.status === 'done') ?? null;
   const stats = {
-    running: running === null ? 0 : 1,
+    running: runningTasks.length,
     queued: queued.length,
     drafts: drafts.length,
     problems,
@@ -90,6 +92,31 @@ export function RunPanel({
                 ? ''
                 : ` · 已写入 ${formatBytes(running.output_bytes)}`}
             </p>
+            {secondaryRunning.length > 0 ? (
+              <ul className="mt-2.5 space-y-1.5 border-t border-dashed pt-2">
+                {secondaryRunning.map((extra) => {
+                  const pct = extra.progress === null ? null : Math.round(extra.progress * 100);
+                  return (
+                    <li key={extra.id} className="flex items-center gap-2 text-2xs">
+                      <span
+                        className="size-1.5 shrink-0 rounded-full bg-brand"
+                        aria-hidden="true"
+                      />
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 truncate text-left font-mono text-muted-foreground hover:text-foreground"
+                        onClick={() => onOpen(extra.id)}
+                      >
+                        {extra.source_name ?? extra.id}
+                      </button>
+                      <span className="shrink-0 font-mono tabular-nums text-foreground">
+                        {pct === null ? '—' : `${pct}%`}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
           </>
         ),
         actions: (
@@ -210,6 +237,16 @@ export function RunPanel({
                 {lastDone.source_name ?? lastDone.id}
               </span>
             </p>
+          ) : null}
+          {drafts.length > 0 && running !== null ? (
+            <button
+              type="button"
+              onClick={() => onOpen(drafts[0].id)}
+              className="flex items-center justify-between gap-2 rounded-lg border border-attention/30 bg-attention/10 px-2.5 py-1.5 text-left text-2xs text-attention transition-colors hover:bg-attention/15"
+            >
+              <span>有 {drafts.length} 份交付草稿待确认</span>
+              <span className="shrink-0 font-medium">查看 →</span>
+            </button>
           ) : null}
           <div className="border-t border-dashed pt-2.5 text-2xs text-muted-foreground">
             <span>{content.nextLabel} </span>

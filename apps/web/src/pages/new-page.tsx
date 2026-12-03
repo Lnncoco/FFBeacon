@@ -1,8 +1,8 @@
-import type { SourceSelection } from '../lib/sourceSelection';
-import type { MediaState } from '../lib/useMediaProbe';
-import { SourcePanel } from './source-panel';
-import { type Step, StepRail } from './step-rail';
-import { TrialForm } from './trial-form';
+import { SourcePanel } from '../components/source-panel';
+import { type Step, StepRail } from '../components/step-rail';
+import { TrialForm } from '../components/trial-form';
+import type { MediaState } from '../hooks/useMediaProbe';
+import type { SourceSelection } from '../hooks/useSourceSelection';
 
 /** The create page: three steps around one source pick and one params form. */
 export function NewView({
@@ -30,7 +30,7 @@ export function NewView({
     {
       id: 'params',
       label: '参数',
-      hint: sourceDone ? '默认直通' : '选源后可用',
+      hint: sourceDone ? '选压缩或直通' : '选源后可用',
       state: sourceDone ? 'active' : 'todo',
     },
     {

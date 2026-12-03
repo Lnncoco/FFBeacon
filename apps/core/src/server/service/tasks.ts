@@ -9,7 +9,7 @@ import {
   taskListDataSchema,
   taskSummarySchema,
 } from '@ffbeacon/contract';
-import { AppError } from '../errors';
+import { AppError } from '../../infra/errors';
 import { getMediaById } from '../repo/media';
 import {
   getTaskById,

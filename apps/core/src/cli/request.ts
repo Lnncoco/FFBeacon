@@ -1,5 +1,5 @@
 import { type ErrorInfo, genericEnvelopeSchema, type Warning } from '@ffbeacon/contract';
-import { AppError } from '../server/errors';
+import { AppError } from '../infra/errors';
 import { resolveServer } from './client';
 
 export interface ApiSuccess {

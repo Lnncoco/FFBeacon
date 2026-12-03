@@ -15,8 +15,8 @@ import {
   REQUIRED_FILTERS,
   type VideoCodec,
 } from '@ffbeacon/ffmpeg';
-import { AppError } from '../errors';
-import { type ProcessResult, runProcess } from '../process';
+import { AppError } from '../../infra/errors';
+import { type ProcessResult, runProcess } from '../../infra/process';
 
 /**
  * Capability probe and cache (interface.md §5.3).

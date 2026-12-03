@@ -12,9 +12,9 @@ import {
   type ServerFile,
   serverFileSchema,
 } from '@ffbeacon/contract';
-import { dataPaths } from '../src/server/paths';
+import { dataPaths } from '../src/infra/paths';
+import { writeServerFile } from '../src/infra/server-json';
 import { probeExisting } from '../src/server/serve';
-import { writeServerFile } from '../src/server/server-json';
 
 const cleanups: Array<() => void> = [];
 

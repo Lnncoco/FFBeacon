@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { isSameRoute, parse, routeHref } from '../src/lib/useRoute';
+import { isSameRoute, parse, routeHref } from '../src/hooks/useRoute';
 
 describe('parse', () => {
   test('maps known paths to routes', () => {

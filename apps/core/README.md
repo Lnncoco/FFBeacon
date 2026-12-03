@@ -1,31 +1,29 @@
-# @ffbeacon/core
+# `@ffbeacon/core`
 
-FFBeacon 的可执行应用：commander CLI + Hono 本地服务 + SQLite，打包为自带 Bun 运行时的单二进制。人用网页，AI 用 JSON CLI（stdout 为管道时自动输出 JSON 信封），两者共用同一任务表。架构见 [docs/design.md](../../docs/design.md)，接口契约见 [docs/spec.md](../../docs/spec.md)。
+FFBeacon 的可执行内核：Commander CLI + Hono 回环服务 + 任务执行引擎（Runner）+ MCP Streamable HTTP 适配器，打包为自带 Bun 运行时的单二进制 `ffbeacon.exe`。整体架构与演进路线见 [docs/design.md](../../docs/design.md)，接口契约见 [docs/spec.md](../../docs/spec.md)。
 
 ## 命令
 
-- `bun run dev` — `serve --no-open` 本地开发（配合 root 的 `bun run dev` 可同时起 web 热更）
-- `bun run start -- <command>` — 完整 CLI（`serve` / `trial` / `render` / `verify` / …）
+- `bun run dev` — 启动 `serve --no-open`（推荐从仓库根目录运行 `bun run dev` 同时拉起前后端）
+- `bun run start -- <command>` — 以源码运行 CLI（`serve` / `trial` / `render` / `verify` / `guide` / …）
 - `bun run typecheck`
-- root `bun run build:exe` — 见下方打包；`bun run smoke [--dev|--no-ffmpeg|--sample <file>]` 验证打包/源码/缺 ffmpeg/真实链路
+- 仓库根目录 `bun run build:web` + `bun run build:exe` — 打包完整单二进制；`bun run smoke` — 冒烟验证
 
-## 结构
+## 结构（`src/`）
 
-- `src/main.ts` — CLI 入口（commander），`serve` 子命令启动本地服务
-- `src/stdio.ts` — JSON 信封输出（人读文本 / 机器读 JSON 的分流）
-- `src/cli/` — 命令执行（actions）、纯文本渲染（print）、纯格式化（format）、发现与请求（client、request、wait）
-- `src/mcp/` — `/mcp` Streamable HTTP：工具注册、会话、审计日志
-- `src/server/` — Hono 应用
-  - `routes/` — REST 路由（trial、render、verify、inspect、suggest、pin、settings、ffmpeg-install、…）
-  - `service/` — 业务逻辑（队列、suggest、tonemap 校验、verify、ffmpeg 安装、恢复收割、…）
-  - `repo/` — SQLite 访问（tasks、media、presets）
-  - 基础设施：auth（cookie + Origin）、lock（单实例）、runner（-progress 与进程树终止）、sse、file-size
-- `embed/` — 构建期生成（gitignore）：web 构建产物 + guide 分片，由 root 的 `scripts/copy-web.ts` 与 `scripts/generate-guide.ts` 填充
+| 位置              | 职责与包含模块                                                                                                                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/main.ts`     | 进程总入口：解析 argv 路由至 `serve` 或 CLI 子命令，统一异常与退出码映射                                                                                                                                                              |
+| `src/stdio.ts`    | 终端输出原语（stdout JSON 信封 / stderr 诊断日志），CLI 与服务端共用                                                                                                                                                                  |
+| `src/cli/`        | `commander.ts`、`actions.ts`、`print.ts`、`format.ts`、`client.ts`、`request.ts`、`wait.ts`（只依赖 `infra/` 与 `@ffbeacon/contract`，不反向依赖 `server/`）                                                                          |
+| `src/mcp/`        | `server.ts`（Streamable HTTP `/mcp` 端点：工具注册、会话清理、审计日志；内部复调本机 REST，不自创业务与形状）                                                                                                                         |
+| `src/infra/`      | 跨模块无业务底层基础设施：`paths`、`errors`、`build`、`config`、`lock`、`listen`、`server-json`、`fs-json`、`file-size`、`hash`、`ffmpeg-path`、`ffprobe-run`、`process`                                                              |
+| `src/server/`     | 核心服务与执行引擎：`app`、`serve`、`runner`、`sse`、`auth`、`reply`、`static`、`db`（注：当前基线使用 `db.ts + repo/` SQLite，M11 按 [ADR-001](../../docs/dev/decisions/ADR-001-file-store-over-sqlite.md) 迁为 `store/` 去 SQL 化） |
+| `server/routes/`  | HTTP 薄适配层：参数校验 → 调一个 `service/` → 返回统一信封（禁止直接导入 `db`/`repo`）                                                                                                                                                |
+| `server/service/` | 唯一业务逻辑与 `TaskSummary` / `TaskDetail` 组装所在地                                                                                                                                                                                |
+| `server/repo/`    | 当前基线 SQL 与原始行映射（`tasks`、`media`、`presets`）                                                                                                                                                                              |
+| `embed/`          | 构建产物（gitignore）：由根目录 [scripts/build-embed.ts](../../scripts/build-embed.ts) 填入前端静态资源、`guide/*.md` 与 `knowledge/*.md`                                                                                             |
 
 ## 数据位置
 
-默认 `%LOCALAPPDATA%\FFBeacon`（Windows）或 `$XDG_DATA_HOME/FFBeacon`（类 Unix）：SQLite 库、媒体缓存、渲染产物、`logs/`（含 `mcp-audit.log`）、一键获取的 `<data>/ffmpeg/bin/`。ffmpeg 路径与输出目录在设置中可改。
-
-## 打包
-
-root `bun run build:exe`：先跑 `build:web` 链（vite build → copy-web → generate-guide）填充 `embed/`，再 `bun build --compile --asset ./embed` 产出 `dist/ffbeacon.exe`（约 112 MB，自带运行时，无需安装 Bun/Node）。ffmpeg 外置：缺失时由 `doctor` 明确列出；Windows 可在设置里一键获取（主源+镜像、sha256、原子落盘），也可自行放置。
+默认 `%LOCALAPPDATA%\FFBeacon`（Windows）或 `$XDG_DATA_HOME/FFBeacon`（类 Unix），支持 `--portable` 切换至可执行文件旁 `data/`：包含配置文件 `config.json`、运行状态（当前 `db/ffbeacon.db`，M11 迁为 `state/` + `presets.json`）、临时试编产物 `tmp/`、日志 `logs/` 与一键安装的 `ffmpeg/bin/`。

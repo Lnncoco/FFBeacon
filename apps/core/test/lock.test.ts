@@ -9,7 +9,7 @@ import {
   readLock,
   releaseLock,
   tryAcquireLock,
-} from '../src/server/lock';
+} from '../src/infra/lock';
 
 const cleanups: Array<() => void> = [];
 

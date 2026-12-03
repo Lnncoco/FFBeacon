@@ -1,5 +1,5 @@
 /**
- * Static encoder capability catalog (knowledge/encoder-matrix.md).
+ * Static encoder capability catalog (docs/ffmpeg.md §5).
  *
  * Pure data: no process, no file system. `doctor` probes this list against the
  * installed ffmpeg and the compiler uses the same rows to build argv, so the

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
-import { AppError } from '../src/server/errors';
-import { bindWithPortPolicy, isAddressInUse } from '../src/server/listen';
+import { AppError } from '../src/infra/errors';
+import { bindWithPortPolicy, isAddressInUse } from '../src/infra/listen';
 
 function addrInUse(): Error {
   const error = new Error('Failed to listen: EADDRINUSE') as Error & { code: string };

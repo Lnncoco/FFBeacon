@@ -10,7 +10,7 @@ import {
   type SuggestTierName,
 } from '@ffbeacon/contract';
 import type { CapabilitySnapshot } from '@ffbeacon/ffmpeg';
-import { AppError } from '../errors';
+import { AppError } from '../../infra/errors';
 import { getMediaById } from '../repo/media';
 import { getPresetByName } from '../repo/presets';
 import { expandOrThrow } from './params';

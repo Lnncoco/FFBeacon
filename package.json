@@ -8,12 +8,12 @@
     "apps/*"
   ],
   "scripts": {
-    "dev": "bun run scripts/dev.ts",
+    "dev": "bun run scripts/start-dev.ts",
     "dev:web": "bun run --cwd apps/web dev",
     "dev:server": "bun run --cwd apps/core dev",
-    "build:web": "bun run --cwd apps/web build && bun run scripts/copy-web.ts && bun run scripts/generate-guide.ts",
+    "build:web": "bun run --cwd apps/web build && bun run scripts/build-embed.ts",
     "build:exe": "bun run build:web && bun run --cwd apps/core build",
-    "smoke": "bun run scripts/smoke.ts",
+    "smoke": "bun run scripts/run-smoke.ts",
     "start": "bun run --cwd apps/core start",
     "test": "bun test",
     "typecheck": "tsc -p packages/contract/tsconfig.json --noEmit && tsc -p packages/ffmpeg/tsconfig.json --noEmit && tsc -p apps/core/tsconfig.json --noEmit && tsc -p apps/web/tsconfig.json --noEmit",

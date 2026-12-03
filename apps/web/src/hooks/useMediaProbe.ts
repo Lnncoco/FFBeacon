@@ -1,6 +1,6 @@
 import type { FsData, ProbeData } from '@ffbeacon/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { type ApiError, fetchFs, probeSource, toApiError } from './api';
+import { type ApiError, fetchFs, probeSource, toApiError } from '../lib/api';
 
 export interface MediaItem {
   path: string;
